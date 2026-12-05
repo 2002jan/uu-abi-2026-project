@@ -1,10 +1,9 @@
 import panel as pn
+import xarray as xr
 
 from dashboard.pages import Page
 from dashboard.sidebar import Sidebar
 from dashboard.utils.state import AppState
-import xarray as xr
-
 
 pn.extension(sizing_mode="stretch_width", throttled=True)
 

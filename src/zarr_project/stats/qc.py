@@ -1,8 +1,9 @@
 import numpy as np
 import xarray as xr
 
-from zarr_project.stats.models import Params
+from zarr_project.stats.models import HistogramParams, NoParams
 from zarr_project.stats.registry import metric
+
 
 def _block_hist(block, max_depth):
     n_samples = block.shape[1]
@@ -39,9 +40,9 @@ def breadth_of_coverage(hist: xr.DataArray) -> xr.DataArray:
     return (data / sums).rename("breadth")
 
 @metric(version=1)
-def sample_mean(ds, params: Params):
+def sample_mean(ds, params: NoParams):
     return ds.depth.mean("position")
 
 @metric(version=1)
-def sample_histogram(ds, params: Params):
+def sample_histogram(ds, params: HistogramParams):
     return depth_histogram(ds.depth, params.max_depth)

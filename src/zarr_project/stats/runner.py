@@ -1,30 +1,31 @@
+from typing import Iterable, List
+
 import dask
-import xarray as xr
 
 from zarr_project.cache import CacheEntry
 from zarr_project.data import load_dataset
-from zarr_project.stats.models import Params
-from zarr_project.stats.registry import REGISTRY
+from zarr_project.stats.request import Request
 
-def compute_stats(path, params: Params|None = None, use_cache: bool = True):
-    params = params or Params()
-    metrics = [CacheEntry(path, params, REGISTRY[n]) for n in REGISTRY]
+
+def compute_stats(path, requests: Iterable[Request], use_cache: bool = True):
     ds = load_dataset(path)
 
+    missing: List[CacheEntry]
     results, missing = {}, []
-    for m in metrics:
-        cached = m.try_load_cache() if use_cache else None
+    for r in requests:
+        entry = CacheEntry(path, r)
+        cached = entry.try_load_cache() if use_cache else None
         if cached is None:
-            missing.append(m)
+            missing.append(entry)
         else:
-            results[m.metric.name] = cached
+            results[r.metric.name] = cached
 
     if missing:
-        lazy = {m.metric.name: m.metric.func(ds, params).rename(m.metric.name) for m in missing}
+        lazy = {m.request: m.request.metric.func(ds, m.request.params).rename(m.request.metric.name) for m in missing}
         (computed, ) = dask.compute(lazy)
         for m in missing:
-            results[m.metric.name] = computed[m.metric.name]
+            results[m.request.metric.name] = computed[m.request]
             if use_cache:
-                m.save(computed[m.metric.name])
+                m.save(computed[m.request])
 
-    return xr.Dataset(results)
+    return ds, results

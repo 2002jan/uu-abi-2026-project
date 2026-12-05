@@ -1,15 +1,15 @@
+import hvplot.pandas  # noqa: F401
+import hvplot.xarray  # noqa: F401
+import panel as pn
 import param
 import xarray as xr
-import hvplot.xarray
-import hvplot.pandas
-import panel as pn
 
 from dashboard.pages import Page, Tab
-from zarr_project.stats.qc import median_from_hist, breadth_of_coverage
+from zarr_project.stats.qc import breadth_of_coverage, median_from_hist
 
 
 class PerSamplePage(Page):
-    title = "Per sample"
+    title = "Per sample (QC)"
     order = 1
 
 
@@ -17,10 +17,10 @@ class PerSamplePage(Page):
 class Mean(Tab):
     order = 1
 
-    @param.depends("state.data")
+    @param.depends("state.stats")
     def bar(self):
-        ds = self.state.data
-        avg_in = ds.sample_mean.sortby(ds.sample_mean)
+        ds = self.state.stats
+        avg_in = ds["sample_mean"].sortby(ds["sample_mean"])
 
         return (avg_in.hvplot.barh(
             x="sample",
@@ -51,10 +51,10 @@ class Mean(Tab):
 class Median(Tab):
     order = 2
 
-    @param.depends("state.data")
+    @param.depends("state.stats")
     def bar(self):
-        ds = self.state.data
-        med_in = median_from_hist(ds.sample_histogram)
+        ds = self.state.stats
+        med_in = median_from_hist(ds["sample_histogram"])
         med_in = med_in.sort_values(by=["depth"])
 
         return (med_in.hvplot.barh(
@@ -90,15 +90,15 @@ class BreadthOfCoverage(Tab):
     samples = param.ListSelector(default=[])
     boc = param.ClassSelector(class_=xr.DataArray)
 
-    @param.depends("state.data", watch=True, on_init=True)
+    @param.depends("state.data", "state.stats", watch=True, on_init=True)
     def _on_data(self):
         ds = self.state.data
-        if ds is None:
+        if ds is None or "sample_histogram" not in self.state.stats:
             self.boc = None
             return
         self.param.samples.objects = self.state.data.sample.values.tolist()
         self.samples = []
-        self.boc = breadth_of_coverage(self.state.data.sample_histogram)
+        self.boc = breadth_of_coverage(self.state.stats["sample_histogram"])
 
     def _selected(self):
         return self.boc.sel(sample=self.samples) if self.samples else self.boc
@@ -125,7 +125,7 @@ class BreadthOfCoverage(Tab):
             default_tools=[]
         )
 
-    @param.depends("state.data", "boc", "depth", "samples")
+    @param.depends("boc", "depth", "samples")
     def bar(self):
         if self.boc is None:
             return "No data yet"

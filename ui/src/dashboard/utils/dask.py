@@ -1,5 +1,6 @@
-from dask.callbacks import Callback
 import time
+
+from dask.callbacks import Callback
 
 from dashboard.utils.datetime import format_duration
 
@@ -40,5 +41,11 @@ class PanelProgress(Callback):
 
     def _finish(self, dsk, state, errored):
         self.bar.value = 100
+
+        now = time.time()
+        diff = now - self._start_at
+
+        dur = format_duration(diff)
+
         if self.status is not None:
-            self.status.object = "Failed" if errored else "Done"
+            self.status.object = "Failed" if errored else f"Done in {dur}"

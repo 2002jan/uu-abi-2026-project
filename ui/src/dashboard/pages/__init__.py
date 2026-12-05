@@ -1,9 +1,10 @@
 import importlib
-from typing import Callable, ClassVar
-import panel as pn
-import xarray as xr
 import pkgutil
+from typing import Callable, ClassVar
+
+import panel as pn
 import param
+import xarray as xr
 
 from dashboard.utils.state import AppState
 

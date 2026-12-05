@@ -21,9 +21,17 @@ build-backend = "uv_build"
 dev = [
     "ipykernel>=7.4.0",
     "jupyterlab>=4.6.6",
+    "ruff>=0.17.6",
 ]
 
 [tool.uv.workspace]
 members = [
     "ui",
 ]
+
+[tool.ruff]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint]
+# Ignore E501 across the entire project
+ignore = ["E501"]

@@ -5,12 +5,13 @@ import param
 
 import zarr_project as zp
 import zarr_project.data
-from dashboard.utils.state import AppState
-from zarr_project.stats.runner import compute_stats
 from dashboard.utils.dask import PanelProgress
+from dashboard.utils.state import AppState
+from zarr_project.stats.runner import Request, compute_stats
+
 
 class Sidebar(param.Parameterized):
-    state = param.ClassSelector(class_=AppState)
+    state = param.ClassSelector(class_=AppState, allow_None=False, default=AppState())
 
     def __init__(self, **params):
         super().__init__(**params)
@@ -39,10 +40,8 @@ class Sidebar(param.Parameterized):
         return PanelProgress(self._bar, self._status)
 
     def compute(self, dataset):
-        # ds = zarr_project.data.load_dataset(dataset)
-        # ds = pbzarr.region(ds, "LG1:0-1000")
         with self.progress():
-            return compute_stats(dataset)
+            return compute_stats(dataset, [Request.from_str("sample_mean"), Request.from_str("sample_histogram")])
 
     async def run(self, event):
         if self._dataset_selector.value is None:
@@ -51,7 +50,8 @@ class Sidebar(param.Parameterized):
         self._button.disabled = True
         self._button.label = "Running..."
         try:
-            self.state.data = await asyncio.to_thread(self.compute, self._dataset_selector.value)
+            ds, stats = await asyncio.to_thread(self.compute, self._dataset_selector.value)
+            self.state.param.update(data = ds, stats = stats)
         finally:
             self._button.disabled = False
             self._button.label = "Run"
