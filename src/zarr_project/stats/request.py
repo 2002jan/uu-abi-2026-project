@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from zarr_project.stats.models import Subset
-from zarr_project.stats.registry import Calculation, CALCULATIONS
+from zarr_project.stats.registry import CALCULATIONS, Calculation
 
 
 @dataclass(frozen=True)

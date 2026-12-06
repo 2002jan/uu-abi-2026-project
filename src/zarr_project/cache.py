@@ -75,8 +75,8 @@ class CacheEntry:
         return CacheEntry(self.ds_path, superset) if superset is not None else None
 
 def _slice(results: xr.DataArray, p: Subset):
-    if p.samples is not None and 'samples' in results.dims:
-        results = results.sel(samples=list(p.samples))
+    if p.samples is not None and 'sample' in results.dims:
+        results = results.sel(sample=list(p.samples))
     if p.contigs is not None:
         if "region" in results.dims:
             results = results.isel(region=results.region_contig.isin(list(p.contigs)).values)

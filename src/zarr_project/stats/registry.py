@@ -1,7 +1,6 @@
 import inspect
 from dataclasses import dataclass, is_dataclass
-from typing import Any, Callable, get_type_hints, Literal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, Literal, get_type_hints
 
 if TYPE_CHECKING:
     from zarr_project.stats.request import Request
