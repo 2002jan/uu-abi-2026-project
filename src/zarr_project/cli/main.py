@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from zarr_project.cli.export import estimate_mb, write
-from zarr_project.cli.params import build_params, add_params_arguments
+from zarr_project.cli.params import add_params_arguments, build_params
 from zarr_project.data import load_dataset
 from zarr_project.paths import DATA_DIR
 from zarr_project.stats import CALCULATIONS

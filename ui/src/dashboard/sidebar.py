@@ -1,18 +1,15 @@
-import asyncio
 
 import panel as pn
 import param
 
 import zarr_project as zp
 import zarr_project.data
-from dashboard.utils.dask import PanelProgress
 from dashboard.utils.state import AppState
 from zarr_project.data import load_dataset
-from zarr_project.stats.runner import Request, compute
 
 
 class Sidebar(param.Parameterized):
-    state = param.ClassSelector(class_=AppState, allow_None=False, default=AppState())
+    state = param.ClassSelector(class_=AppState, allow_None=False)
 
     def __init__(self, **params):
         super().__init__(**params)
@@ -34,4 +31,5 @@ class Sidebar(param.Parameterized):
         return pn.Column(
             self._dataset_selector,
             pn.layout.Divider(),
+            pn.ui.MultiChoice.from_param(self.state.param.samples, label="Samples", placeholder="All samples")
         )

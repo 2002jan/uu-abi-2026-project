@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 import xarray as xr
 
+
 def to_long(result: pd.DataFrame | xr.DataArray, name: str) -> pd.DataFrame:
     if isinstance(result, pd.DataFrame):
         return result

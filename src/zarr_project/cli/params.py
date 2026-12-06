@@ -3,6 +3,7 @@ import dataclasses
 import typing
 from argparse import ArgumentParser
 
+
 def _unwrap(t):
     if typing.get_origin(t) is typing.Union:
         args = [a for a in typing.get_args(t) if a is not type(None)]

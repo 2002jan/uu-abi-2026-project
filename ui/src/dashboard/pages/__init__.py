@@ -4,9 +4,8 @@ from typing import Callable, ClassVar
 
 import panel as pn
 import param
-import xarray as xr
+from panel.viewable import Viewable
 
-from dashboard.compute import ComputeService
 from dashboard.utils.state import AppState
 from zarr_project.stats.request import Request
 from zarr_project.stats.results import Results
@@ -17,6 +16,7 @@ class Tab(pn.viewable.Viewer):
     order: ClassVar[int] = 0
     state = param.ClassSelector(class_=AppState)
     compute = param.Parameter(doc="ComputeService shared by all tabs")
+    page = param.Parameter(doc="The Page that this tab belongs to")
 
     def requests(self) -> list[Request]:
         return []
@@ -41,19 +41,32 @@ class Tab(pn.viewable.Viewer):
 
         return (view or self.view)(res)
 
+    def _filter_deps(self):
+        return [*(self.state.param[f] for f in AppState.FILTERS), *(self.page.param[p] for p in self.page.filters())]
+
     def bound(self, fn, *options):
-        deps = [self.state.param.path, self.compute.param.version, *(self.param[o] for o in options)]
+        deps = [*self._filter_deps(), self.compute.param.version, *(self.param[o] for o in options)]
         return pn.panel(pn.bind(lambda *_: self._render(view=fn), *deps), loading_indicator=True)
 
-    def __panel__(self):
-        deps = [self.state.param.path, self.compute.param.version, *(self.param[p] for p in self.options())]
-        return pn.panel(pn.bind(self._render, *deps), loading_indicator=True)
+    def options_panel(self):
+        opts = self.options()
+        return pn.Param(self.param, parameters=opts, show_name=False, default_layout=pn.Row) if opts else None
 
-class Page:
+    def __panel__(self):
+        deps = [*self._filter_deps(), self.compute.param.version, *(self.param[p] for p in self.options())]
+        return pn.Column(
+            self.options_panel(),
+            pn.panel(pn.bind(self._render, *deps), loading_indicator=True)
+        )
+
+class Page(pn.viewable.Viewer):
     title: ClassVar[str] = ""
     order: ClassVar[int] = 0
     registry: ClassVar[dict[str, type[Page]]] = {}
     _tab_classes: ClassVar[list[type[Tab]]] = []
+
+    state = param.ClassSelector(class_=AppState)
+    compute = param.Parameter()
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -78,9 +91,13 @@ class Page:
         return decorator(_tab_cls) if _tab_cls is not None else decorator
 
 
-    def __init__(self, state: AppState, compute: ComputeService):
-        self.tabs: list[Tab] = sorted((cls(state=state, compute=compute) for cls in self._tab_classes), key=lambda t: t.order)
+    def __init__(self, **params):
+        super().__init__(**params)
+        self.tabs: list[Tab] = sorted((cls(state=self.state, compute=self.compute, page=self) for cls in self._tab_classes), key=lambda t: t.order)
         self.tab_widget = pn.ui.Tabs(*((t.title, t) for t in self.tabs), dynamic=True, sizing_mode="stretch_width")
+
+    def filters(self) -> list[str]:
+        return [p for p in self.param if p not in Page.param]
 
     @property
     def active_tab(self) -> Tab:
@@ -88,6 +105,11 @@ class Page:
 
     def requests(self) -> list[Request]:
         return [r for t in self.tabs for r in t.requests()]
+
+    def __panel__(self) -> Viewable:
+        f = self.filters()
+        bar = pn.Param(self.param, parameters=f, show_name=False, default_layout=pn.Row) if f else None
+        return pn.Column(bar, self.tab_widget)
 
 pkg = importlib.import_module(__package__)
 for info in pkgutil.walk_packages(pkg.__path__, prefix=pkg.__name__ + "."):
