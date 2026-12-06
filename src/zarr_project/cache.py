@@ -64,6 +64,9 @@ class CacheEntry:
         return xr.open_zarr(self.cache_path, consolidated=False).load()[self.request.calc.name]
 
     def save(self, data: xr.DataArray):
+        if self.cache_path.exists():
+            return
+
         tmp = self.cache_path.with_suffix(".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         data.rename(self.request.calc.name).to_zarr(tmp, mode="w", consolidated=False)

@@ -5,7 +5,13 @@ import param
 import xarray as xr
 
 from dashboard.pages import Page, Tab
-from zarr_project.stats.qc import breadth_of_coverage, median_from_hist
+from zarr_project.stats.derived.distribution import (
+    breadth,
+    median_depth,
+)
+from zarr_project.stats.models import HistogramParams
+from zarr_project.stats.request import Request
+from zarr_project.stats.results import Results
 
 
 class PerSamplePage(Page):
@@ -17,10 +23,11 @@ class PerSamplePage(Page):
 class Mean(Tab):
     order = 1
 
-    @param.depends("state.stats")
-    def bar(self):
-        ds = self.state.stats
-        avg_in = ds["sample_mean"].sortby(ds["sample_mean"])
+    def requests(self) -> list[Request]:
+        return [Request.of("sample_mean")]
+
+    def view(self, res):
+        avg_in = res["sample_mean"].sortby(res["sample_mean"])
 
         return (avg_in.hvplot.barh(
             x="sample",
@@ -43,19 +50,15 @@ class Mean(Tab):
             responsive=True,
         )).opts(shared_axes=False)
 
-    def __panel__(self):
-        return self.bar
-
-
 @PerSamplePage.tab(title="Median")
 class Median(Tab):
     order = 2
 
-    @param.depends("state.stats")
-    def bar(self):
-        ds = self.state.stats
-        med_in = median_from_hist(ds["sample_histogram"])
-        med_in = med_in.sort_values(by=["depth"])
+    def requests(self) -> list[Request]:
+        return [Request.of("median_depth")]
+
+    def view(self, res):
+        med_in = res["median_depth"].sort_values(by=["depth"])
 
         return (med_in.hvplot.barh(
             x="sample",
@@ -78,9 +81,6 @@ class Median(Tab):
             responsive=True,
         )).opts(shared_axes=False)
 
-    def __panel__(self):
-        return self.bar
-
 
 @PerSamplePage.tab(title="Breadth of Coverage")
 class BreadthOfCoverage(Tab):
@@ -88,27 +88,20 @@ class BreadthOfCoverage(Tab):
     depth = param.Selector(default=1, objects=[1, 2, 5, 10, 20])
     max_x = param.Integer(default=20, bounds=(2, 100))
     samples = param.ListSelector(default=[])
-    boc = param.ClassSelector(class_=xr.DataArray)
 
-    @param.depends("state.data", "state.stats", watch=True, on_init=True)
-    def _on_data(self):
-        ds = self.state.data
-        if ds is None or "sample_histogram" not in self.state.stats:
-            self.boc = None
-            return
-        self.param.samples.objects = self.state.data.sample.values.tolist()
+    def requests(self) -> list[Request]:
+        return [Request.of("breadth")]
+
+    def _selected(self, res):
+        return res["breadth"].sel(sample=self.samples) if self.samples else res["breadth"]
+
+    @param.depends("state.data", watch=True, on_init=True)
+    def _samples(self):
+        self.param.samples.objects = [] if self.state.data is None else self.state.data.sample.values.tolist()
         self.samples = []
-        self.boc = breadth_of_coverage(self.state.stats["sample_histogram"])
 
-    def _selected(self):
-        return self.boc.sel(sample=self.samples) if self.samples else self.boc
-
-    @param.depends("boc", "max_x", "samples")
-    def line(self):
-        if self.boc is None:
-            return "No data yet"
-
-        boc = self._selected().sel(depth_value=slice(1, self.max_x))
+    def line(self, res):
+        boc = self._selected(res).sel(depth_value=slice(1, self.max_x))
 
         return boc.hvplot.line(
             x="depth_value",
@@ -125,12 +118,8 @@ class BreadthOfCoverage(Tab):
             default_tools=[]
         )
 
-    @param.depends("boc", "depth", "samples")
-    def bar(self):
-        if self.boc is None:
-            return "No data yet"
-
-        boc = self._selected().sel(depth_value=self.depth)
+    def bar(self, res):
+        boc = self._selected(res).sel(depth_value=self.depth)
         boc = boc.sortby(boc, ascending=True)
 
         height = max(30 * boc.sizes["sample"], 200)
@@ -157,13 +146,12 @@ class BreadthOfCoverage(Tab):
         )).opts(shared_axes=False)
 
     def __panel__(self):
-        return pn.layout.Column(
-            pn.Spacer(height=10),
+        return pn.Column(
             pn.ui.MultiChoice.from_param(self.param.samples, label="Filter by samples"),
-            pn.layout.Divider(margin=(25, 0, 25, 0)),
-            pn.ui.IntSlider.from_param(self.param.max_x, label="Depth range",),
-            self.line,
-            pn.layout.Divider(margin=(25, 0, 25, 0)),
-            pn.ui.RadioButtonGroup.from_param(self.param.depth, label="Select depth (x)", margin=(0,10,25,10)),
-            self.bar
+            pn.layout.Divider(),
+            pn.ui.IntSlider.from_param(self.param.max_x, label="Depth range"),
+            self.bound(self.line, "samples", "max_x"),
+            pn.layout.Divider(),
+            pn.ui.RadioButtonGroup.from_param(self.param.depth, label="Select depth (x)"),
+            self.bound(self.bar, "samples", "depth"),         # the bound _render → view(res)
         )
