@@ -6,10 +6,11 @@ from pathlib import Path
 
 import xarray as xr
 
+from zarr_project.paths import CACHE_DIR
+from zarr_project.stats.models import Subset
 from zarr_project.stats.request import Request
 
 CACHE_VERSION = 1 # Used to invalidate old version's cache when the changes are not caught by other fingerprints
-CACHE_DIR = Path(".cache") / "qc"
 
 class CacheEntry:
     def __init__(self, path: Path, req: Request):
@@ -28,27 +29,58 @@ class CacheEntry:
     def _key(self):
         key_data = {
             "fingerprint": self._fingerprint(),
-            "name": self.request.metric.name,
+            "name": self.request.calc.name,
             "params": [asdict(self.request.params)],
-            "version": self.request.metric.version
+            "version": self.request.calc.version
         }
 
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()
 
     def _get_cache_path(self) -> Path:
-        return CACHE_DIR / self.ds_path.name / f"{self.request.metric.name}_{self.key}.zarr"
+        return CACHE_DIR / self.ds_path.name / f"{self.request.calc.name}_{self.key}.zarr"
 
     def is_cached(self) -> bool:
         return self.cache_path.exists()
+
+    def is_superset_cached(self) -> bool:
+        superset_entry = self.get_superset_entry()
+
+        return superset_entry is not None and superset_entry.is_cached()
+
+    def try_load_superset(self):
+        superset = self.get_superset_entry()
+
+        if superset is None or not isinstance(self.request.params, Subset):
+            return None
+
+        data = superset.try_load_cache()
+
+        return _slice(data, self.request.params) if data is not None else None
 
     def try_load_cache(self):
         if not self.is_cached():
             return None
 
-        return xr.open_zarr(self.cache_path, consolidated=False).load()[self.request.metric.name]
+        return xr.open_zarr(self.cache_path, consolidated=False).load()[self.request.calc.name]
 
     def save(self, data: xr.DataArray):
         tmp = self.cache_path.with_suffix(".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
-        data.rename(self.request.metric.name).to_zarr(tmp, mode="w", consolidated=False)
+        data.rename(self.request.calc.name).to_zarr(tmp, mode="w", consolidated=False)
         tmp.rename(self.cache_path)
+
+    def get_superset_entry(self) -> CacheEntry | None:
+        superset = self.request.superset()
+
+        return CacheEntry(self.ds_path, superset) if superset is not None else None
+
+def _slice(results: xr.DataArray, p: Subset):
+    if p.samples is not None and 'samples' in results.dims:
+        results = results.sel(samples=list(p.samples))
+    if p.contigs is not None:
+        if "region" in results.dims:
+            results = results.isel(region=results.region_contig.isin(list(p.contigs)).values)
+        elif "contig" in results.dims:
+            results = results.sel(contig=list(p.contigs))
+
+    return results
