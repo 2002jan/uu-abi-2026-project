@@ -41,7 +41,10 @@ def cmd_run(args):
         progress = ProgressBar(out=sys.stderr)
 
     with progress:
-        res = compute(path, [req], use_cache=not args.no_cache)
+        try:
+            res = compute(path, [req], use_cache=not args.no_cache)
+        except (ValueError, KeyError) as e:
+            raise SystemExit(f"Error: {e}")
 
     write(res[req], calc.name, args.out)
 

@@ -82,6 +82,10 @@ def _slice(results: xr.DataArray, p: Subset):
         results = results.sel(sample=list(p.samples))
     if p.contigs is not None:
         if "region" in results.dims:
+            unknown = set(p.contigs) - set(results.region_contig.values.tolist())
+            if unknown:
+                raise ValueError(f"Unknown contigs(s): {', '.join(map(str, sorted(unknown, key=str)))}")
+
             results = results.isel(region=results.region_contig.isin(list(p.contigs)).values)
         elif "contig" in results.dims:
             results = results.sel(contig=list(p.contigs))

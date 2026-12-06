@@ -59,7 +59,7 @@ class Median(Tab):
     def view(self, res):
         med = self.state.show(res["median_depth"])
         med = med.assign(group=self.state.grouping.of(med["sample"]))
-        med = med.sort_values(by=["depth"])
+        med = med.sort_values(by=["depth", "group", "sample"])
 
         height = max(30 * len(med), 200)
 
