@@ -21,6 +21,7 @@ class Mean(Tab):
 
     def view(self, res):
         avg = self.state.show(res["sample_mean"])
+        avg = self.state.with_groups(avg)
         avg = avg.sortby(avg)
 
         height = max(30 * avg.sizes["sample"], 200)
@@ -28,11 +29,13 @@ class Mean(Tab):
         return (avg.hvplot.barh(
             x="sample",
             y="sample_mean",
+            c="group",
             title="Avg depth per sample",
             xlabel="Sample",
             ylabel="Avg depth",
             height=height,
             responsive=True,
+            cmap=self.state.colors()
         ).opts(
             tools=["hover"],
             default_tools=[]
@@ -55,6 +58,7 @@ class Median(Tab):
 
     def view(self, res):
         med = self.state.show(res["median_depth"])
+        med = med.assign(group=self.state.grouping.of(med["sample"]))
         med = med.sort_values(by=["depth"])
 
         height = max(30 * len(med), 200)
@@ -62,11 +66,13 @@ class Median(Tab):
         return (med.hvplot.barh(
             x="sample",
             y="depth",
+            c="group",
             title="Median depth per sample",
             xlabel="Sample",
             ylabel="Median depth",
             height=height,
             responsive=True,
+            cmap=self.state.colors()
         ).opts(
             tools=["hover"],
             default_tools=[]
@@ -111,6 +117,7 @@ class BreadthOfCoverage(Tab):
 
     def bar(self, res):
         boc = self.state.show(res["breadth"]).sel(depth_value=self.depth)
+        boc = self.state.with_groups(boc)
         boc = boc.sortby(boc, ascending=True)
 
         height = max(30 * boc.sizes["sample"], 200)
@@ -118,11 +125,13 @@ class BreadthOfCoverage(Tab):
         return (boc.hvplot.barh(
             x="sample",
             y="breadth",
+            c="group",
             xlabel="Sample",
             ylabel="Fraction of genome covered",
             title=f"Breadth of coverage at ≥{self.depth}x",
             height=height,
             responsive=True,
+            cmap=self.state.colors()
         ).opts(
             tools=["hover"],
             default_tools=[]

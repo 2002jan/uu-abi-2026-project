@@ -18,15 +18,18 @@ class ContigMean(Tab):
 
     def view(self, res: Results):
         da = res[self.requests()[0]].squeeze("region", drop=True)
+        da = self.state.with_groups(da)
 
         height = max(30 * da.sizes["sample"], 200)
 
         return da.hvplot.barh(
             x="sample",
             y="contig_mean",
+            c="group",
             title=f"Mean depth on {self.page.contig}",
             responsive=True,
-            height=height
+            height=height,
+            cmap=self.state.colors()
         ).opts(
             tools=["hover"],
             default_tools=[]

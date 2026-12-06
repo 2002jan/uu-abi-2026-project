@@ -27,9 +27,18 @@ class Sidebar(param.Parameterized):
 
         return datasets
 
+    @param.depends("state.warnings")
+    def _warnings(self):
+        if not self.state.warnings:
+            return None
+        return pn.pane.Alert("\n".join(f"- {w}" for w in self.state.warnings), alert_type="warning")
+
     def __panel__(self):
         return pn.Column(
             self._dataset_selector,
             pn.layout.Divider(),
-            pn.ui.MultiChoice.from_param(self.state.param.samples, label="Samples", placeholder="All samples")
+            pn.ui.Select.from_param(self.state.param.grouping, label="Grouping"),
+            pn.ui.MultiChoice.from_param(self.state.param.groups, label="Groups", placeholder="All groups"),
+            pn.ui.MultiChoice.from_param(self.state.param.samples, label="Samples", placeholder="All samples"),
+            self._warnings
         )
