@@ -56,7 +56,7 @@ def _requests(args) -> list[Request]:
     return [Request(CALCULATIONS[n], build_params(CALCULATIONS[n].params, args)) for n in args.calcs]
 
 def _print_estimate(e: Estimate, file=sys.stdout):
-    print(f"Threads {e.threads}, task {e.task_bytes / 1e6:0f} MB", file=file)
+    print(f"Threads {e.threads}, task {e.task_bytes / 1e6:.0f} MB", file=file)
 
     for s in e.scans:
         print(f"  scan ({s.kind:<7}) {s.bytes / 1e9:8.1f} GB {', '.join(s.names)}", file=file)
@@ -89,7 +89,7 @@ def cmd_batch(args):
     reqs = _requests(args)
 
     try:
-        _print_estimate(estimate(path, reqs), file=sys.stdout)
+        _print_estimate(estimate(path, reqs), file=sys.stderr)
         t = time.monotonic()
         with progress(args.quiet, every=args.log_every):
             res = compute(path, reqs)
@@ -103,7 +103,7 @@ def cmd_batch(args):
             print(f"  {r.calc.name}: derived, not cached (its inputs are)", file=sys.stderr)
 
         if args.out_dir is not None:
-            args.out_dit.mkdir(parents=True, exist_ok=True)
+            args.out_dir.mkdir(parents=True, exist_ok=True)
             out = args.out_dir / f"{r.calc.name}.{args.format}"
             write(res[r], r.calc.name, out)
             print(f"  wrote {out}", file=sys.stderr)

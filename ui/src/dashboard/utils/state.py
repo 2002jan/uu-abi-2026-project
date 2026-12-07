@@ -5,6 +5,7 @@ import pandas as pd
 import param
 import xarray as xr
 
+from zarr_project.annotations import annotation_files, parse_gff
 from zarr_project.groupings import Grouping, grouping_files, load_groupings
 from zarr_project.paths import DATA_DIR
 
@@ -18,8 +19,15 @@ class AppState(param.Parameterized):
     samples = param.ListSelector(default=[], objects=[], label="Samples")
     grouping = param.Selector(default=None, objects=[None], allow_None=True, label="Grouping")
     groups = param.ListSelector(default=[], objects=[], label="Groups")
-    annotation = param.Selector(default=None, objects=[None], allow_None=True)
+    annotation = param.Selector(default=None, objects=[None], allow_None=True, label="Annotation")
     warnings = param.List(default=[], precedence=-1)
+
+    def __init__(self, **params):
+        super().__init__(**params)
+        self.param.annotation.objects = {"None": None, **{p.name: p for p in annotation_files(DATA_DIR)}}
+
+    def features(self) -> pd.DataFrame | None:
+        return parse_gff(self.annotation) if self.annotation else None
 
     @param.depends("data", watch=True)
     def _on_data(self):

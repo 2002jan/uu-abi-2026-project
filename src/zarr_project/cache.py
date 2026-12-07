@@ -116,7 +116,7 @@ def list_cache(ds_path: Path) -> list[dict]:
         if calc is None or calc.kind != "metric" or not calc.cache:
             status = "stale: no such cached metric"
         elif not info:
-            status = "unknow"
+            status = "unknown"
         elif info["fingerprint"] != fingerprint:
             status = "stale: dataset changed"
         elif info["version"] != calc.version:

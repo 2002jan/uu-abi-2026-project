@@ -40,5 +40,6 @@ class Sidebar(param.Parameterized):
             pn.ui.Select.from_param(self.state.param.grouping, label="Grouping"),
             pn.ui.MultiChoice.from_param(self.state.param.groups, label="Groups", placeholder="All groups"),
             pn.ui.MultiChoice.from_param(self.state.param.samples, label="Samples", placeholder="All samples"),
+            pn.ui.Select.from_param(self.state.param.annotation, label="Annotation"),
             self._warnings
         )
