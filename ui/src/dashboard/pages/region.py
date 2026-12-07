@@ -1,7 +1,7 @@
+import holoviews as hv
 import hvplot.xarray  # noqa:F401
 import panel as pn
 import param
-import holoviews as hv
 
 from dashboard.filters import RegionFilter
 from dashboard.pages import Page, Tab
@@ -48,7 +48,7 @@ class RegionTab(Tab):
     def subtitle(self, res: Results) -> str:
         a = res[self.requests()[0]].attrs
         span = f"{a['contig']}:{a['start']:,}-{a['end']:,}"
-        return span + ("" if a['bin'] == 1 else f" (mean of {a['bin']:,} bp bins")
+        return span + ("" if a['bin'] == 1 else f" (mean of {a['bin']:,} bp bins)")
 
     def line(self, da, **kw):
         return da.hvplot.line(x="pos", responsive=True, height=500, **kw)

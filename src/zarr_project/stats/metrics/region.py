@@ -17,7 +17,7 @@ def _span(p: RegionParams) -> int | None:
 
 @metric(version=1, cache=False, auto=lambda p: (_span(p) or AUTO_MAX_BP + 1) <= AUTO_MAX_BP)
 def region_depth(ds, params: RegionParams):
-    """Depth in a region; regions longer than max_points are averaged into max_points bins."""
+    """Depth along a region: per position, or mean of max_points bins for long regions."""
     q = pbzarr.parse_region(params.region)                    # "LG3" → start=end=None
     length_of = dict(zip(ds.contig_id.values.tolist(), ds.contig_length.values.tolist()))
 

@@ -35,7 +35,7 @@ class RegionFilter(param.Parameterized):
         lengths = dict(zip(data.contig_id.values.tolist(), data.contig_length.values.tolist()))
 
         if q.contig not in lengths:
-            return f"Unknow contig {q.contig!r}. Contigs: {', '.join(lengths)}"
+            return f"Unknown contig {q.contig!r}. Contigs: {', '.join(lengths)}"
 
         if q.start is not None and q.start >= lengths[q.contig]:
             return f"{q.contig} is only {lengths[q.contig]:,} bp long."
