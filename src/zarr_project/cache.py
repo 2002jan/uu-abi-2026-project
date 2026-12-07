@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -26,14 +27,16 @@ class CacheEntry:
     def _fingerprint(self):
         return hashlib.sha256((self.ds_path / "zarr.json").read_bytes()).hexdigest()
 
-    def _key(self):
-        key_data = {
+    def _key_data(self):
+        return {
             "fingerprint": self._fingerprint(),
             "name": self.request.calc.name,
             "params": [asdict(self.request.params)],
             "version": self.request.calc.version
         }
 
+    def _key(self):
+        key_data = self._key_data()
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()
 
     def _get_cache_path(self) -> Path:
@@ -72,6 +75,9 @@ class CacheEntry:
         data.rename(self.request.calc.name).to_zarr(tmp, mode="w", consolidated=False)
         tmp.rename(self.cache_path)
 
+        info = {**self._key_data(), "created": time.strftime("%Y-%m-%d %H:%M")}
+        self.cache_path.with_suffix(".json").write_text(json.dumps(info, indent=1))
+
     def get_superset_entry(self) -> CacheEntry | None:
         superset = self.request.superset()
 
@@ -91,3 +97,44 @@ def _slice(results: xr.DataArray, p: Subset):
             results = results.sel(contig=list(p.contigs))
 
     return results
+
+def _size(p: Path) -> int:
+    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+
+def list_cache(ds_path: Path) -> list[dict]:
+    from zarr_project.stats.registry import CALCULATIONS
+
+    fingerprint = hashlib.sha256((ds_path / "zarr.json").read_bytes()).hexdigest()
+    rows = []
+
+    for p in sorted((CACHE_DIR / ds_path.name).glob("*.zarr")):
+        name = p.name.rsplit("_", 1)[0]
+        info_file = p.with_suffix(".json")
+        info = json.loads(info_file.read_text()) if info_file.exists() else {}
+        calc = CALCULATIONS.get(name)
+
+        if calc is None or calc.kind != "metric" or not calc.cache:
+            status = "stale: no such cached metric"
+        elif not info:
+            status = "unknow"
+        elif info["fingerprint"] != fingerprint:
+            status = "stale: dataset changed"
+        elif info["version"] != calc.version:
+            status = f"stale: v{info['version']} < v{calc.version}"
+        else:
+            status = "ok"
+
+        rows.append({
+            "name": name,
+            "path": p,
+            "mb": _size(p) / 1e6,
+            "status": status,
+            "created": info.get("created", "?"),
+            "params": (info.get("params") or [{}])[0]
+        })
+
+    return rows
+
+def remove_entry(path: Path):
+    shutil.rmtree(path)
+    path.with_suffix(".json").unlink(missing_ok=True)

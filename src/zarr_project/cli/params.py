@@ -29,6 +29,24 @@ def add_params_arguments(parser: ArgumentParser, params_type):
         else:
             group.add_argument(flag, type=t, default=f.default, help=f"default: {f.default}")
 
+def add_union_arguments(parser: ArgumentParser, params_type):
+    seen = {}
+    for t in params_type:
+        hints = typing.get_type_hints(t)
+        for f in dataclasses.fields(t):
+            seen.setdefault(f.name, (_unwrap(hints[f.name]), set()))[1].add(repr(f.default))
+
+    group = parser.add_argument_group("parameters (used by the calculations that have them)")
+
+    for name, (t, defaults) in seen.items():
+        flag = "--" + name.replace("_", "-")
+        if _is_str_tuple(t):
+            group.add_argument(flag, nargs="+", default=None, metavar=name[:-1].upper())
+        elif t is bool:
+            group.add_argument(flag, action=argparse.BooleanOptionalAction, default=None)
+        else:
+            group.add_argument(flag, type=t, default=None, help=f"default: {' / '.join(sorted(defaults))}")
+
 def build_params(params_type, args):
-    kw = {f.name: getattr(args, f.name) for f in dataclasses.fields(params_type)}
+    kw = {f.name: v for f in dataclasses.fields(params_type) if (v := getattr(args, f.name, None)) is not None}
     return params_type(**kw)
