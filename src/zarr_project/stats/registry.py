@@ -13,9 +13,12 @@ class Calculation:
     params: type
     version: int = 1
     cache: bool = True # Metrics only
-    auto: bool = False # Cheap -> computed without pressing run
+    auto: bool | Callable[[Any], bool] = False # Cheap -> computed without pressing run
     requires: Callable[[Any], dict[str, "Request"]] | None = None # Derived only
     doc: str = ""
+
+    def is_auto(self, params) -> bool:
+        return self.auto(params) if callable(self.auto) else bool(self.auto)
 
 CALCULATIONS: dict[str, Calculation] = {}
 

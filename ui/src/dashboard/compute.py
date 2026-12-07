@@ -23,12 +23,12 @@ class ComputeService(param.Parameterized):
         return runner.plan(path, [r for r in requests if (path, r) not in self._memo])
 
     def missing(self, path: Path, requests: Iterable[Request]) -> list[Request]:
-        return [r for r in self.plan(path, requests).missing if not r.calc.auto]
+        return [r for r in self.plan(path, requests).missing if not r.calc.is_auto(r.params)]
 
     def available(self, path: Path, requests: Iterable[Request]) -> Results | None:
         requests = list(requests)
         p = self.plan(path, requests)
-        if any(not r.calc.auto for r in p.missing):
+        if any(not r.calc.is_auto(r.params) for r in p.missing):
             return None
 
         if p.requested:

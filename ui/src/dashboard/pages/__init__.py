@@ -106,10 +106,13 @@ class Page(pn.viewable.Viewer):
     def requests(self) -> list[Request]:
         return [r for t in self.tabs for r in t.requests()]
 
+    def header(self):
+        return None
+
     def __panel__(self) -> Viewable:
         f = self.filters()
         bar = pn.Param(self.param, parameters=f, show_name=False, default_layout=pn.Row) if f else None
-        return pn.Column(bar, self.tab_widget)
+        return pn.Column(bar, self.header(), self.tab_widget)
 
 pkg = importlib.import_module(__package__)
 for info in pkgutil.walk_packages(pkg.__path__, prefix=pkg.__name__ + "."):
