@@ -1,4 +1,3 @@
-import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -7,7 +6,7 @@ import dask
 
 from zarr_project.cache import CacheEntry
 from zarr_project.data import load_dataset
-from zarr_project.settings import dask_threads
+from zarr_project.settings import dask_threads, dask_scheduler
 from zarr_project.stats.request import Request
 from zarr_project.stats.results import Results
 
@@ -86,7 +85,8 @@ def execute(p: Plan, *, use_cache=True) -> Results:
         lazy = {r: r.calc.func(ds, r.params).rename(r.calc.name) for r in p.missing}
 
         n = dask_threads()
-        with dask.config.set(num_workers=n) if n else contextlib.nullcontext():
+        cfg = {"scheduler": dask_scheduler(),  **({"num_workers": n} if n else {})}
+        with dask.config.set(cfg):
             (computed, ) = dask.compute(lazy)
 
         for r, v in computed.items():

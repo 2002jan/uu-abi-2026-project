@@ -15,3 +15,8 @@ def dask_threads() -> int | None:
 
     return None
 
+def dask_scheduler() -> str:
+    value = os.environ.get(f"{ENV_PREFIX}_SCHEDULER", "threads")
+    if value not in ("threads", "processes"):
+        raise ValueError(f"${ENV_PREFIX}_SCHEDULER must be 'threads' or 'processes', got {value!r}")
+    return value
