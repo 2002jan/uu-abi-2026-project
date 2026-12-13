@@ -8,7 +8,7 @@ import dask
 import dask.array as da
 
 from zarr_project.data import load_dataset
-from zarr_project.settings import dask_threads
+from zarr_project.settings import dask_threads, dask_scheduler
 from zarr_project.stats.models import Subset
 from zarr_project.stats.request import Request
 from zarr_project.stats.runner import plan
@@ -87,7 +87,8 @@ def estimate(path: Path, requests: list[Request], threads: int | None = None, us
 
     task_bytes = int(np.prod(ds.depth.data.chunksize)) * ds.depth.dtype.itemsize
     factor = max((RAM_FACTOR[s.kind] for s in scans), default=0)
-    ram = BASE_GB + (threads * task_bytes * factor + out) / 1e9
+    workers = threads if dask_scheduler() == "processes" else 1
+    ram = BASE_GB * workers + (threads * task_bytes * factor + out) / 1e9
     return Estimate(
         threads,
         task_bytes,

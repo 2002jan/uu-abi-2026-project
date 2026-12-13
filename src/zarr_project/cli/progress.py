@@ -4,19 +4,27 @@ import resource
 import sys
 
 import time
+import psutil
 from dask.callbacks import Callback
 
+_PROC = psutil.Process()
+_peak_bytes = 0
 
 def rss_gb() -> float:
     """Current resident memory of this process (Linux) """
-    try:
-        with open("/proc/self/statm") as f:
-            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e9
-    except OSError:
-        return float("nan")
+    global _peak_bytes
+    total = _PROC.memory_info().rss
+    for child in _PROC.children(True):
+        try:
+            total += child.memory_info().rss
+        except psutil.NoSuchProcess:
+            pass
+    _peak_bytes = max(_peak_bytes, total)
+    return total / 1e9
 
 def peak_rss_gb() -> float:
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6 # KB on Linux
+    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 # KB on Linux
+    return max(_peak_bytes, own) / 1e9
 
 def _fmt(seconds: float) -> str:
     seconds = int(seconds)
@@ -34,10 +42,14 @@ class LogProgress(Callback):
         self.done = 0
         self.t0 = self.last = time.monotonic()
         self.printed = False
+        self.sampled = self.t0
 
     def _posttask(self, key, result, dsk, state, worker_id):
         self.done += 1
         now = time.monotonic()
+        if now - self.sampled >= 1:
+            self.sampled = now
+            rss_gb()
         if now - self.last >= self.every:
             self.last = now
             self._line()
