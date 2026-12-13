@@ -7,6 +7,7 @@ from zarr_project.stats.metrics._subset import (
 from zarr_project.stats.models import BinnedParams
 from zarr_project.stats.registry import metric
 
+
 @metric(version=1)
 def binned_depth(ds, params: BinnedParams):
     """Mean depth in fixed windows (windows stop at contig ends)."""

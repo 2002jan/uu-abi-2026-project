@@ -3,12 +3,12 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
 import dask
 import dask.array as da
+import numpy as np
 
 from zarr_project.data import load_dataset
-from zarr_project.settings import dask_threads, dask_scheduler
+from zarr_project.settings import dask_scheduler, dask_threads
 from zarr_project.stats.models import Subset
 from zarr_project.stats.request import Request
 from zarr_project.stats.runner import plan

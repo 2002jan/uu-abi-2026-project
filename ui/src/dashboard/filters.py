@@ -5,6 +5,10 @@ import pbzarr
 class ContigFilter(param.Parameterized):
     contig = param.Selector(default=None, objects=[], allow_None=True)
 
+    def stale(self) -> bool:
+        data = self.state.data
+        return data is not None and self.contig not in data.contig_id.values.tolist()
+
     @param.depends("state.data", watch=True, on_init=True)
     def _contigs(self):
         data = self.state.data

@@ -6,7 +6,7 @@ import dask
 
 from zarr_project.cache import CacheEntry
 from zarr_project.data import load_dataset
-from zarr_project.settings import dask_threads, dask_scheduler
+from zarr_project.settings import dask_scheduler, dask_threads
 from zarr_project.stats.request import Request
 from zarr_project.stats.results import Results
 

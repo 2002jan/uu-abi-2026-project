@@ -1,9 +1,7 @@
-import os
 import resource
-
 import sys
-
 import time
+
 import psutil
 from dask.callbacks import Callback
 

@@ -27,19 +27,28 @@ class Tab(pn.viewable.Viewer):
     def options(self) -> list[str]:
         return [p for p in self.param if p not in Tab.param]
 
+    def stale(self) -> bool:
+        return False
+
     def _render(self, *_, view=None):
         path = self.state.path
         if path is None:
             return pn.pane.Markdown("No dataset selected")
 
-        reqs = self.requests()
-        res = self.compute.available(path, reqs)
+        if self.stale():
+            return pn.pane.Markdown("Loading...")
 
-        if res is None:
-            names = ", ".join(sorted({r.calc.name for r in self.compute.missing(path, reqs)}))
-            return pn.pane.Alert(f"**Needs run:** {names}. Press **Run** to compute.", alert_type="info")
+        try:
+            reqs = self.requests()
+            res = self.compute.available(path, reqs)
 
-        return (view or self.view)(res)
+            if res is None:
+                names = ", ".join(sorted({r.calc.name for r in self.compute.missing(path, reqs)}))
+                return pn.pane.Alert(f"**Needs run:** {names}. Press **Run** to compute.", alert_type="info")
+
+            return (view or self.view)(res)
+        except Exception as e:
+            return pn.pane.Alert(f"**{type(e).__name__}:** {e}", alert_type="danger")
 
     def _filter_deps(self):
         return [*(self.state.param[f] for f in AppState.FILTERS), *(self.page.param[p] for p in self.page.filters())]

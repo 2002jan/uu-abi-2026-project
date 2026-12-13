@@ -40,3 +40,23 @@ class RegionParams:
 class PcaParams(Subset):
     window: int = 200_000
     n_components: int = 2
+
+@dataclass(frozen=True)
+class SexParams:
+    min_length: int = 1_000_000
+    gap_min: float = 0.5
+    gap_max: float = 2.0
+    low_min: float = -1.5
+    low_max: float = -0.5
+    high_min: float = -0.4
+    agree: float = 0.8
+    hemi_diff: float = 0.6
+    absent_max: float = -2.5
+    specific_diff: float = 1.5
+
+@dataclass(frozen=True)
+class CnvParams:
+    window: int = 200_000
+    threshold: float = 0.4
+    min_windows: int = 3
+    focal: float = 2.0
