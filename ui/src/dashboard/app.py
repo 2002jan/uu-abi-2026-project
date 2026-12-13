@@ -9,12 +9,22 @@ from dashboard.utils.state import AppState
 pn.extension(sizing_mode="stretch_width", throttled=True)
 
 state = AppState()
-bar = pn.indicators.Progress(value=0, max=100)
+bar = pn.ui.LinearProgress(value=0, max=100, visible=False)
 status = pn.pane.Markdown("")
 compute = ComputeService(progress_factory=lambda: PanelProgress(bar, status))
 
 pages = sorted((P(state=state, compute=compute) for P in Page.registry.values()), key=lambda p: p.order)
-menu = pn.ui.TabMenu(items=[{"label": p.title} for p in pages], active=0, color="light", sizing_mode="fixed")
+menu = pn.ui.TabMenu(
+    items=[{"label": p.title} for p in pages],
+    active=0,
+    color="light",
+    sizing_mode="fixed",
+    sx={
+        "& .MuiTab-root": {"color": "rgba(255, 255, 255, 0.75)"},
+        "& .MuiTab-root.Mui-selected": {"color": "#fff"},
+        "& .MuiTabs-indicator": {"backgroundColor": "#fff"},
+    },
+)
 
 main = pn.bind(lambda i: pages[i], menu.param.active)
 
@@ -38,7 +48,12 @@ async def on_run(value):
         status.object = f"**Failed**: {e}"
 
 run_button.on_click(on_run)
-compute.param.watch(lambda e: setattr(run_button, "disabled", e.new), "busy")
+
+def _busy(e):
+    run_button.disabled = e.new
+    bar.visible = e.new
+
+compute.param.watch(_busy, "busy")
 
 pn.ui.Page(
     title="Zarr coverage explorer",

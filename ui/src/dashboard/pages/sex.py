@@ -18,9 +18,9 @@ HELP = ("**Heterogametic** samples have one copy of the X/Z (ZW females in birds
 def no_sex_groups(calls: pd.DataFrame):
     if calls.heterogametic.any() and not calls.heterogametic.all():
         return None
-    return pn.pane.Alert(
-        "No sex chromosomes found: no contig has two coverage levels (one group near half of the other)",
-        alert_type="info")
+    return pn.ui.Alert(
+        objects="No sex chromosomes found: no contig has two coverage levels (one group near half of the other)",
+        severity="info")
 
 
 class SexPage(Page):

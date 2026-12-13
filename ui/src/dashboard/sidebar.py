@@ -23,7 +23,7 @@ class Sidebar(param.Parameterized):
 
     def _get_datasets(self):
         datasets = zp.data.get_datasets()
-        datasets = {d.name: d for d in datasets}
+        datasets = {d.stem: d for d in datasets}
 
         return datasets
 
@@ -31,7 +31,7 @@ class Sidebar(param.Parameterized):
     def _warnings(self):
         if not self.state.warnings:
             return None
-        return pn.pane.Alert("\n".join(f"- {w}" for w in self.state.warnings), alert_type="warning")
+        return pn.ui.Alert(objects="\n".join(f"- {w}" for w in self.state.warnings), severity="warning")
 
     def __panel__(self):
         return pn.Column(

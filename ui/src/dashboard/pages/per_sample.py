@@ -27,6 +27,7 @@ class Mean(Tab):
         height = max(30 * avg.sizes["sample"], 200)
 
         return (avg.hvplot.barh(
+            ylim=(0, float(avg.max()) * 1.12),
             x="sample",
             y="sample_mean",
             c="group",
@@ -44,8 +45,9 @@ class Mean(Tab):
             y="sample_mean",
             text="sample_mean",
             hover=False,
-            text_align="right",
-            text_color="white",
+            text_align="left",
+            xoffset=4,
+            text_color="#777",
             responsive=True,
         )).opts(shared_axes=False)
 
@@ -64,6 +66,7 @@ class Median(Tab):
         height = max(30 * len(med), 200)
 
         return (med.hvplot.barh(
+            ylim=(0, med["depth"].max() * 1.12),
             x="sample",
             y="depth",
             c="group",
@@ -81,8 +84,9 @@ class Median(Tab):
             y="depth",
             text="depth",
             hover=False,
-            text_align="right",
-            text_color="white",
+            text_align="left",
+            xoffset=4,
+            text_color="#777",
             responsive=True,
         )).opts(shared_axes=False)
 
@@ -123,6 +127,7 @@ class BreadthOfCoverage(Tab):
         height = max(30 * boc.sizes["sample"], 200)
 
         return (boc.hvplot.barh(
+            ylim=(0, float(boc.max()) * 1.12),
             x="sample",
             y="breadth",
             c="group",
@@ -140,8 +145,9 @@ class BreadthOfCoverage(Tab):
             y="breadth",
             text="breadth",
             hover=False,
-            text_align="right",
-            text_color="white",
+            text_align="left",
+            xoffset=4,
+            text_color="#777",
             responsive=True,
         )).opts(shared_axes=False)
 

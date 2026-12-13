@@ -44,11 +44,11 @@ class Tab(pn.viewable.Viewer):
 
             if res is None:
                 names = ", ".join(sorted({r.calc.name for r in self.compute.missing(path, reqs)}))
-                return pn.pane.Alert(f"**Needs run:** {names}. Press **Run** to compute.", alert_type="info")
+                return pn.ui.Alert(object=f"**Needs run:** {names}. Press **Run** to compute.", severity="info")
 
             return (view or self.view)(res)
         except Exception as e:
-            return pn.pane.Alert(f"**{type(e).__name__}:** {e}", alert_type="danger")
+            return pn.ui.Alert(object=f"**{type(e).__name__}:** {e}", severity="danger")
 
     def _filter_deps(self):
         return [*(self.state.param[f] for f in AppState.FILTERS), *(self.page.param[p] for p in self.page.filters())]
@@ -121,7 +121,7 @@ class Page(pn.viewable.Viewer):
     def __panel__(self) -> Viewable:
         f = self.filters()
         bar = pn.Param(self.param, parameters=f, show_name=False, default_layout=pn.Row) if f else None
-        return pn.Column(bar, self.header(), self.tab_widget)
+        return pn.Column(*(x for x in (bar, self.header(), self.tab_widget) if x is not None))
 
 pkg = importlib.import_module(__package__)
 for info in pkgutil.walk_packages(pkg.__path__, prefix=pkg.__name__ + "."):

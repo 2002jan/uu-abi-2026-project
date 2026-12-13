@@ -31,6 +31,7 @@ class PerContig(Tab):
             by="contig",
             ylabel="Mean depth",
             title="Mean depth per contig (one point per sample)",
+            rot=90,
             responsive=True,
             height=500
         )
@@ -56,7 +57,8 @@ class RelativeCoverage(Tab):
             clim=(1 - self.spread, 1 + self.spread),
             responsive=True,
             height=max(20 * len(order), 300),
-            title="Contig depth / genome-wide depth"
+            title="Contig depth / genome-wide depth",
+            rot=90,
         )
 
 @GenomePage.tab(title="Single contig")

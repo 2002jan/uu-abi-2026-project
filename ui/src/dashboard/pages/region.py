@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import panel as pn
 import param
+from bokeh.models.formatters import NumeralTickFormatter
 
 from dashboard.filters import RegionFilter
 from dashboard.pages import Page, Tab
@@ -17,11 +18,14 @@ class RegionPage(RegionFilter, Page):
     order = 4
 
     def header(self):
-        def error(*_):
-            e = self.region_error()
-            return pn.pane.Alert(e, alert_type="danger") if e else None
+        deps = (self.param.region, self.state.param.data)
+        message = lambda *_: self.region_error() or ""
 
-        return pn.bind(error, self.param.region, self.state.param.data)
+        return pn.ui.Alert(
+            object=pn.bind(message, *deps),
+            severity="error",
+            visible=pn.bind(lambda *a: bool(message(*a)), *deps)
+        )
 
 
 class RegionTab(Tab):
@@ -81,7 +85,7 @@ class RegionTab(Tab):
         return span + ("" if a['bin'] == 1 else f" (mean of {a['bin']:,} bp bins)")
 
     def line(self, da, **kw):
-        return da.hvplot.line(x="pos", responsive=True, height=500, **kw)
+        return da.hvplot.line(x="pos", responsive=True, height=500, xformatter=NumeralTickFormatter(format="0,0"), **kw)
 
     @property
     def ylabel(self):
@@ -143,16 +147,18 @@ class Genes(RegionTab):
         f = self.state.features()
 
         if f is None:
-            return pn.pane.Alert("Pick an **Annotation** in the sidebar", alert_type="info")
+            return pn.ui.Alert(object="Pick an **Annotation** in the sidebar", severity="info")
 
         unknown = unknown_contigs(f, self.state.data.contig_id.values)
         note = None
 
         if len(unknown):
             top = ", ".join(f"{c} ({n})" for c, n in unknown.head(5).items())
-            note = pn.pane.Alert(
-                f"{unknown.sum():,} features are on {len(unknown)} contigs this dataset doesn't have "
-                f"(e.g. {top}). They are never shown.", alert_type="warning")
+            note = pn.ui.alert(object=
+               f"{unknown.sum():,} features are on {len(unknown)} contigs this dataset doesn't have "
+               f"(e.g. {top}). they are never shown.",
+               severity="warning"
+            )
 
         feats = self.features(res)
         genes = feats[feats.type == "gene"].copy()
