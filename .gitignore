@@ -13,3 +13,9 @@ __pycache__/
 .idea/
 .cache/
 .ruff_cache/
+
+# Benchmark outputs
+bench-work/
+bench-results/
+bench-local/
+logs/

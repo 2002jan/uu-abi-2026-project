@@ -1,0 +1,39 @@
+work = "bench-work"
+results = "bench-results"
+
+cores = 16
+repeat = 5
+seed = 23 # For pseudo-random generators used throughout the bench
+
+[tools]
+zarr_project = ".venv/bin/zarr-project"
+python = ".venv/bin/python"
+d4tools = "d4tools"
+mosdepth = "mosdepth"
+samtools = "samtools"
+
+# Read filters that reproduce the D4 files
+# mosdepth -Q 10 -x  ==  samtools depth -a -Q 10 -J  (fast mode counts deletions, no overlap correction)
+[filters]
+mosdepth = "-Q 10 -x"
+samtools_depth = "-Q 10 -J"
+samtools_bedcov = "-Q 10"          # bedcov counts deletions by default (-j would turn that off)
+samtools_coverage = "-q 10"
+
+[questions]
+window = 200_000
+regions = 1000             # random region lookups
+region_length = 10_000
+subset_samples = 10        # the "few samples, one contig" case
+subset_contig = "LG1"
+
+[datasets.monkeyflower]
+store = "monkeyflower_full"                                  # name in the data folder, or a path
+d4 = "data/bench-sample/monkeyflower/d4/{sample}.per-base.d4"
+bam = "data/bench-sample/monkeyflower/bam/{sample}/*.sort.md.bam"   # one match per sample
+annotation = "MAUR_annotation_functional_submission.gff"
+
+[datasets.leptidea]
+store = "leptidea"
+d4 = "data/bench-sample/leptidea/d4/d4/{sample}.per-base.d4"
+subset_contig = ""          # empty: the first contig of the store

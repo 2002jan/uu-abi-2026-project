@@ -1,0 +1,31 @@
+#!/bin/bash
+#SBATCH -A <account>
+#SBATCH -J zp-bench
+#SBATCH -N 1
+#SBATCH -c 16                    # = cores in bench/config.toml
+#SBATCH --mem=64G
+#SBATCH -t 12:00:00
+#SBATCH -o logs/%x_%j.out
+# Usage:  sbatch bench/bench.sbatch monkeyflower        (logs/ must exist)
+#         sbatch bench/bench.sbatch leptidea
+# Extra arguments go to bench.run, e.g.  --only mean windows  or  --repeat 3
+
+set -euo pipefail
+DS=${1:?dataset name from bench/config.toml}
+shift
+CFG=bench/config.toml
+
+cd /proj/<project>/uu-abi-2026-project
+export ZARR_PROJECT_DATA=/proj/<project>/data
+# no ZARR_PROJECT_CACHE needed: every zarr-project case runs with --no-cache or an empty cache
+
+# module load mosdepth samtools d4tools   # if the tools come from modules
+
+echo "=== $(date '+%F %T') prep"
+.venv/bin/python -m bench.prep --config $CFG --dataset "$DS"
+echo "=== $(date '+%F %T') run"
+.venv/bin/python -m bench.run --config $CFG --dataset "$DS" "$@"
+echo "=== $(date '+%F %T') check"
+.venv/bin/python -m bench.check --config $CFG --dataset "$DS"
+.venv/bin/python -m bench.report --config $CFG
+echo "=== $(date '+%F %T') done"
