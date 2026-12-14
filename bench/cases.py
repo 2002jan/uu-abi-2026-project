@@ -82,13 +82,12 @@ def cases(cfg: Config, d: Dataset) -> list[Case]:
                         [f"{d4t} {args.format(d4=shlex.quote(str(d.d4[s])))} > {o}/{s}{suffix}" for s in samples],
                         jobs=cores, samples=samples)
 
-        regions = " ".join(f"{c}:{s}-{e}" for c, s, e in (line.split("\t") for line in _lines(w / "regions.bed")))
         found += [
             per("mean", "stat -s mean {d4}"),
             per("hist", "stat -s hist {d4}"),
             per("windows", f"stat -s mean -r {w}/windows.bed {{d4}}"),
             per("subset", f"stat -s mean -r {w}/subset_windows.bed {{d4}}", sub),
-            per("regions", f"view {{d4}} {regions}"),
+            per("regions", f"stat -s sum -r {w}/regions.bed {{d4}}"),  # not `view`: it prints 127 for some deep positions
         ]
         if d.annotation:
             found.append(per("genes", f"stat -s mean -r {w}/genes.bed {{d4}}"))
@@ -129,6 +128,3 @@ def cases(cfg: Config, d: Dataset) -> list[Case]:
     for c in found:
         c.samples = c.samples or d.samples
     return found
-
-def _lines(path: Path) -> list[str]:
-    return [x for x in path.read_text().splitlines() if x.strip()]

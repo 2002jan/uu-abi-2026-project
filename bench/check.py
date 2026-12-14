@@ -99,12 +99,7 @@ def _sum_by_region(df: pd.DataFrame, regions: pd.DataFrame, pos: str, weight=Non
 
 
 def d4_regions(o, d, regions):
-    parts = []
-    for f in _files(o, "*.tsv"):
-        t = pd.read_csv(f, sep="\t", header=None, names=["contig", "start", "end", "value"])
-        t["len"] = t.end - t.start
-        parts.append(_sum_by_region(t, regions, "start", "len").assign(sample=_sample(f, ".tsv")))
-    return pd.concat(parts)
+    return d4_windows(o, d)   # `stat -s sum -r regions.bed`: one line per region already
 
 
 def mos_mean(o, d):

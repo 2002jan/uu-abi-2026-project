@@ -9,7 +9,7 @@ CPU time, peak memory (all processes of a run together), bytes read and storage 
 | `hist` depth histogram | `sample_histogram` | `stat -s hist` | same run as `mean` | – |
 | `windows` 200 kb | `binned_depth` | `stat -r windows.bed` | `--by 200000` | `bedcov` |
 | `genes` | `feature_coverage` | `stat -r genes.bed` | `--by genes.bed` | `bedcov` |
-| `regions` many 10 kb lookups | `pbzarr.region` | `view` | – | `depth -a -b` |
+| `regions` many 10 kb lookups | `pbzarr.region` | `stat -s sum -r` | – | `depth -a -b` |
 | `subset` few samples, one contig | `--samples --contigs` | those files | `-c` | `bedcov` |
 | `overview` mean + hist + windows | `batch` | – | same run as `windows` | – |
 | `convert` D4 → store | `pbzarr.import_d4` | – | – | – |

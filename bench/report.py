@@ -47,7 +47,7 @@ def summarise(runs: pd.DataFrame) -> pd.DataFrame:
         extra.append(rows)
     s = pd.concat([s, *extra], ignore_index=True)
 
-    ours = s[s.tool == OURS].set_index(["dataset", "question"]).wall_s
+    ours = s[s.tool.isin([OURS, "zarr-project"])].set_index(["dataset", "question"]).wall_s
     s["x_vs_ours"] = [w / ours.get((d, q), float("nan")) for d, q, w in zip(s.dataset, s.question, s.wall_s)]
     s["question"] = pd.Categorical(s.question, QUESTIONS, ordered=True)
     s["tool"] = pd.Categorical(s.tool, TOOLS, ordered=True)
