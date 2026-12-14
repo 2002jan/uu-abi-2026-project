@@ -10,7 +10,7 @@ from zarr_project.data import load_dataset
 def main():
     store, bed, samples, out = sys.argv[1:5]
     names = open(samples).read().split()
-    depth = load_dataset(store).depth.sel(samples=names)
+    depth = load_dataset(store).depth.sel(sample=names)
     regions = pd.read_csv(bed, sep="\t", header=None, names=["contig", "start", "end"])
 
     rows = []
