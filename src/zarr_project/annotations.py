@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 from urllib.parse import unquote
 
+import numpy as np
 import pandas as pd
 
 from zarr_project.paths import DATA_DIR
@@ -73,6 +74,24 @@ def parse_gff(path: Path) -> pd.DataFrame:
 def overlapping(features: pd.DataFrame, contig: str, start: int, end: int, types=KEEP) -> pd.DataFrame:
     f = features
     return f[(f.contig == contig) & (f.start < end) & (f.end > start) & f.type.isin(types)]
+
+def overlapping_names(features: pd.DataFrame, regions: pd.DataFrame) -> list[list[str]]:
+    found = {}
+    distinct = regions[["contig", "start", "end"]].drop_duplicates()
+
+    for c, rs in distinct.groupby("contig", sort=False):
+        f = features[features.contig == c].sort_values("start", kind="stable")
+        if f.empty:
+            continue
+
+        fs, fe, names = f.start.values, f.end.values, f.name.fillna(f.id).values
+        lo = np.searchsorted(fs, rs.start.values - int((fe - fs).max()))
+        hi = np.searchsorted(fs, rs.end.values)
+
+        for s, e, a, b in zip(rs.start.values, rs.end.values, lo, hi):
+            found[(c, s, e)] = names[a + np.flatnonzero(fe[a:b] > s)].tolist()
+
+    return [found.get(k, []) for k in zip(regions.contig, regions.start, regions.end)]
 
 def unknown_contigs(features: pd.DataFrame, contigs) -> pd.Series:
     missing = features[~features.contig.isin(set(contigs))]

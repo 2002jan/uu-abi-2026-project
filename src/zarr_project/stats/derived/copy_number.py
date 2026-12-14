@@ -43,38 +43,39 @@ def copy_ratio(binned: xr.DataArray, calls: pd.DataFrame, linked: pd.DataFrame, 
 
 @derived(requires=lambda p: {"ratio": Request.of("copy_ratio", p)})
 def cnv_segments(ratio: xr.DataArray, params: CnvParams) -> pd.DataFrame:
+    r_all = ratio.transpose("region", "sample").values
     contig = np.array([str(c) for c in ratio.region_contig.values.tolist()], dtype=object)
     starts, ends = ratio.region_start.values, ratio.region_end.values
-    rows = []
 
-    for s in ratio.sample.values.tolist():
-        r = ratio.sel(sample=s).values
+    contig_change = np.r_[True, contig[1:] != contig[:-1]]
+    parts = []
+
+    for j, s in enumerate(str(x) for x in ratio.sample.values.tolist()):
+        r = r_all[:, j]
         state = np.where(r > params.threshold, 1, np.where(r < -params.threshold, -1, 0))
-        new_run = np.r_[True, (state[1:] != state[:-1]) | (contig[1:] != contig[:-1])]
 
-        first = np.flatnonzero(new_run)
+        first = np.flatnonzero(contig_change | np.r_[True, state[1:] != state[:-1]])
         last = np.r_[first[1:] - 1, len(r) - 1]
         n = last - first + 1
 
-        for i in np.flatnonzero(state[first] != 0):
-            mean = float(np.nanmean(r[first[i]: last[i] + 1]))
+        mean = np.add.reduceat(np.nan_to_num(r), first) / n
+        keep = (state[first] != 0) & ((n >= params.min_windows) | (np.abs(mean) >= params.focal))
+        f, e, m = first[keep], last[keep], mean[keep]
 
-            if n[i] < params.min_windows and abs(mean) < params.focal:
-                continue
-
-            rows.append({
-                "sample": str(s),
-                "contig": contig[first[i]],
-                "start": int(starts[first[i]]),
-                "end": int(ends[last[i]]),
-                "windows": int(n[i]),
-                "type": "gain" if state[first[i]] > 0 else "loss",
-                "mean_log2": round(mean, 3),
-                "copies": round(2 * 2 ** mean, 1)
-            })
+        parts.append(pd.DataFrame({
+            "sample": s,
+            "contig": contig[f],
+            "start": starts[f].astype(int),
+            "end": ends[e].astype(int),
+            "windows": n[keep].astype(int),
+            "type": np.where(state[f] > 0, "gain", "loss"),
+            "mean_log2": m.round(3),
+            "copies": (2 * 2 ** m).round(1),
+        }))
 
     cols = ["sample", "contig", "start", "end", "windows", "type", "mean_log2", "copies"]
-    return pd.DataFrame(rows, columns=cols)
+    return pd.concat(parts, ignore_index=True)[cols] if parts else pd.DataFrame(columns=cols)
+
 
 @derived(requires=lambda p: {
     "cov": Request.of("feature_coverage", annotation=p.annotation, feature=p.feature),

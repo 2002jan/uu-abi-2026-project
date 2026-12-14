@@ -6,7 +6,7 @@ import param
 
 from dashboard.filters import ContigFilter
 from dashboard.pages import Page, Tab
-from zarr_project.annotations import overlapping
+from zarr_project.annotations import overlapping_names
 from zarr_project.stats.request import Request
 from zarr_project.stats.results import Results
 
@@ -44,8 +44,7 @@ class Segments(CnvTab):
         f = self.state.features()
 
         if f is not None:
-            genes = f[f.type == "gene"]
-            names = [overlapping(genes, c, s, e, types=("gene", ))["name"].tolist() for c, s, e in zip(seg.contig, seg.start, seg.end)]
+            names = overlapping_names(f[f.type == "gene"], seg)
 
             seg["genes"] = [len(n) for n in names]
             seg["gene_names"] = [", ".join(n[:5]) + (" ..." if len(n) > 5 else "") for n in names]
@@ -71,7 +70,7 @@ class Segments(CnvTab):
                     key=lambda s: s.abs() if s.name == "mean_log2" else s
                 ),
                 show_index = False,
-                pagination="local",
+                pagination="remote",
                 page_size=20,
                 sizing_mode="stretch_width",
                 header_filters=True
@@ -167,7 +166,7 @@ class Genes(Tab):
         widget = pn.widgets.Tabulator(
             shown,
             show_index=False,
-            pagination="local",
+            pagination="remote",
             page_size=15,
             selectable=1,
             disabled=True,
