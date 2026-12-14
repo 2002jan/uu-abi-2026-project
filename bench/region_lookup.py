@@ -19,7 +19,7 @@ def main():
         sums = np.asarray(pbzarr.region(depth, f"{c}:{s}-{e}")).sum(axis=0, dtype=np.int64)
         rows += [(c, s, e, n, int(v)) for n, v in zip(names, sums)]
 
-    pd.DataFrame(rows, colums=["contig", "start", "end", "sample", "sum"]).to_csv(out, sep="\t", index=False)
+    pd.DataFrame(rows, columns=["contig", "start", "end", "sample", "sum"]).to_csv(out, sep="\t", index=False)
 
 
 if __name__ == "__main__":
