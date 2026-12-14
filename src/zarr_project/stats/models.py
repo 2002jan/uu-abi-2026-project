@@ -60,3 +60,11 @@ class CnvParams:
     threshold: float = 0.4
     min_windows: int = 3
     focal: float = 2.0
+
+@dataclass(frozen=True)
+class FeatureCnvParams:
+    annotation: str = field(default="", metadata={"cli": "annotation"})
+    feature: str = "gene"
+    threshold: float = 0.4
+    z: float = 3.0
+    min_length: int = 100

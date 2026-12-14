@@ -3,21 +3,14 @@ import pandas as pd
 import xarray as xr
 
 from zarr_project.stats.derived.sex import AUTOSOMAL
-from zarr_project.stats.models import CnvParams
+from zarr_project.stats.models import CnvParams, FeatureCnvParams
 from zarr_project.stats.registry import derived
 from zarr_project.stats.request import Request
 
 EPS = 0.01
 REF_MIN, REF_MAX = 0.3, 3.0
 
-@derived(requires=lambda p : {
-    "binned": Request.of("binned_depth", window=p.window),
-    "calls": Request.of("sex_calls"),
-    "linked": Request.of("sex_linked")
-})
-def copy_ratio(binned: xr.DataArray, calls: pd.DataFrame, linked: pd.DataFrame, params: CnvParams) -> xr.DataArray:
-    x = binned.transpose("region", "sample").drop_vars("reference", errors="ignore")
-    rel = x / x.median("region")
+def _reference(rel: xr.DataArray, calls: pd.DataFrame, linked: pd.DataFrame):
     ref = xr.ones_like(rel) * rel.median("sample")
 
     het = calls.loc[calls.heterogametic, "sample"].tolist()
@@ -25,11 +18,23 @@ def copy_ratio(binned: xr.DataArray, calls: pd.DataFrame, linked: pd.DataFrame, 
 
     if het and hom:
         sex_contigs = linked.loc[linked["class"] != AUTOSOMAL, "contig"].tolist()
-        on_sex = xr.DataArray(np.isin(x.region_contig.values, sex_contigs), dims="region")
+        on_sex = xr.DataArray(np.isin(rel.region_contig.values, sex_contigs), dims="region")
 
         for group in (het, hom):
             group_ref = rel.sel(sample=group).median("sample")
             ref.loc[dict(sample=group)] = xr.where(on_sex, group_ref, ref.sel(sample=group))
+
+    return ref
+
+@derived(requires=lambda p: {
+    "binned": Request.of("binned_depth", window=p.window),
+    "calls": Request.of("sex_calls"),
+    "linked": Request.of("sex_linked")
+})
+def copy_ratio(binned: xr.DataArray, calls: pd.DataFrame, linked: pd.DataFrame, params: CnvParams) -> xr.DataArray:
+    x = binned.transpose("region", "sample").drop_vars("reference", errors="ignore")
+    rel = x / x.median("region")
+    ref = _reference(rel, calls, linked)
 
     ratio = np.log2((rel + EPS) / (ref + EPS))
     length = x.region_end - x.region_start
@@ -70,3 +75,44 @@ def cnv_segments(ratio: xr.DataArray, params: CnvParams) -> pd.DataFrame:
 
     cols = ["sample", "contig", "start", "end", "windows", "type", "mean_log2", "copies"]
     return pd.DataFrame(rows, columns=cols)
+
+@derived(requires=lambda p: {
+    "cov": Request.of("feature_coverage", annotation=p.annotation, feature=p.feature),
+    "calls": Request.of("sex_calls"),
+    "linked": Request.of("sex_linked")
+})
+def feature_copy_ratio(cov: xr.DataArray, calls: pd.DataFrame, linked: pd.DataFrame, params: FeatureCnvParams) -> xr.DataArray:
+    x = cov.transpose("region", "sample").drop_vars("reference", errors="ignore")
+    rel = x / x.median("region")
+    ref = _reference(rel, calls, linked)
+
+    ratio = np.log2((rel + EPS) / (ref + EPS))
+    length = x.region_end - x.region_start
+    reliable = (ref >= REF_MIN) & (ref <= REF_MAX) & (length >= params.min_length)
+
+    return ratio.where(reliable).rename("feature_copy_ratio")
+
+@derived(requires=lambda p: {"ratio": Request.of("feature_copy_ratio", p)})
+def feature_cnv(ratio: xr.DataArray, params: FeatureCnvParams) -> pd.DataFrame:
+    r = ratio.transpose("region", "sample").values
+    noise = 1.4826 * np.nanmedian(np.abs(r - np.nanmedian(r, axis=0)), axis=0)
+    cutoff = np.maximum(params.threshold, params.z * noise)
+    i, j = np.nonzero(np.abs(np.nan_to_num(r)) > cutoff)
+    v = r[i, j]
+    s = lambda name: np.array([str(x) for x in ratio[name].values.tolist()], dtype=object)[i] # noqa: E731
+
+    out = pd.DataFrame({
+        "sample": np.array([str(x) for x in ratio.sample.values.tolist()], dtype=object)[j],
+        "feature_id": s("feature_id"),
+        "gene": s("gene"),
+        "note": s("note"),
+        "contig": s("region_contig"),
+        "start": ratio.region_start.values[i],
+        "end": ratio.region_end.values[i],
+        "type": np.where(v > 0, "gain", "loss"),
+        "log2": v.round(3),
+        "copies": (2 * 2.0 ** v).round(1),
+        "cutoff": cutoff[j].round(2)
+    })
+
+    return out.sort_values(["contig", "start", "sample"]).reset_index(drop=True)

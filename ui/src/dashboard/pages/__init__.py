@@ -48,7 +48,7 @@ class Tab(pn.viewable.Viewer):
 
             return (view or self.view)(res)
         except Exception as e:
-            return pn.ui.Alert(object=f"**{type(e).__name__}:** {e}", severity="danger")
+            return pn.ui.Alert(object=f"**{type(e).__name__}:** {e}", severity="error")
 
     def _filter_deps(self):
         return [*(self.state.param[f] for f in AppState.FILTERS), *(self.page.param[p] for p in self.page.filters())]

@@ -19,7 +19,7 @@ class RegionPage(RegionFilter, Page):
 
     def header(self):
         deps = (self.param.region, self.state.param.data)
-        message = lambda *_: self.region_error() or ""
+        message = lambda *_: self.region_error() or "" # noqa: E731
 
         return pn.ui.Alert(
             object=pn.bind(message, *deps),
@@ -154,7 +154,7 @@ class Genes(RegionTab):
 
         if len(unknown):
             top = ", ".join(f"{c} ({n})" for c, n in unknown.head(5).items())
-            note = pn.ui.alert(object=
+            note = pn.ui.Alert(object=
                f"{unknown.sum():,} features are on {len(unknown)} contigs this dataset doesn't have "
                f"(e.g. {top}). they are never shown.",
                severity="warning"
