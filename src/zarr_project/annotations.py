@@ -1,46 +1,73 @@
 import functools
+import gzip
+import io
 from pathlib import Path
+from urllib.parse import unquote
 
 import pandas as pd
 
 from zarr_project.paths import DATA_DIR
 
 GFF_COLS = ["contig", "source", "type", "start", "end", "score", "strand", "phase", "attributes"]
-KEEP = ("gene", "mRNA", "exon")
+GENE_TYPES = ("gene", "ncRNA_gene", "pseudogene")      # Ensembl / NCBI names for non-coding genes
+KEEP = ("gene", "transcript", "exon")
+SKIP = ("CDS", "five_prime_UTR", "three_prime_UTR", "start_codon", "stop_codon",   # the bulk of most files,
+        "region", "chromosome", "cDNA_match", "match", "match_part")             # never a gene or transcript
 SUFFIXES = (".gff", ".gff3", ".gff.gz", ".gff3.gz")
 
 def annotation_files(folder: Path) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_file() and p.name.endswith(SUFFIXES))
 
 def _attr(attrs: pd.Series, key: str) -> pd.Series:
-    return attrs.str.extract(f"(?:^|;){key}=([^;]*)", expand=False)
+    value = attrs.str.extract(f"(?:^|;){key}=([^;]*)", expand=False)
+    escaped = value.str.contains("%", regex=False, na=False)  # GFF3 escapes , ; = % as %2C %3B ...
+    return value.mask(escaped, value[escaped].map(unquote))
+
+def _gff_text(path: Path) -> io.StringIO:
+    opener = gzip.open if path.name.endswith(".gz") else open
+    with opener(path, "rt") as fh:
+        text = fh.read()
+
+    return io.StringIO(text.split("\n##FASTA", 1)[0])
 
 @functools.lru_cache(maxsize=4)
 def parse_gff(path: Path) -> pd.DataFrame:
     gff = pd.read_csv(
-        path,
+        _gff_text(path),
         sep="\t",
-        comment="#",
         header=None,
         names=GFF_COLS,
-        dtype={"contig": str},
+        dtype={"contig": str, "type": str, "attributes": str},
         usecols=["contig", "type", "start", "end", "strand", "attributes"]
     )
 
-    gff = gff[gff["type"].isin(KEEP)]
-    a = gff["attributes"]
+    gff = gff[gff["type"].notna() & ~gff["type"].isin(SKIP) & ~gff["contig"].str.startswith("#")]
+    a = gff["attributes"].fillna("")
+    ids = _attr(a, "ID")
+    parent = _attr(a, "Parent").str.split(",").str[0]      # an exon shared by isoforms lists all of them
+
+    is_gene = gff["type"].isin(GENE_TYPES)
+    gene_ids = set(ids[is_gene].dropna())
+    is_tx = parent.isin(gene_ids) & (gff["type"] != "exon")
+    is_exon = gff["type"] == "exon"
+    keep = is_gene | is_tx | is_exon
 
     df = pd.DataFrame({
         "contig": gff["contig"],
-        "type": gff["type"],
-        "start": gff["start"] - 1,
-        "end": gff["end"],
+        "type": gff["type"].where(~is_gene, "gene").where(~is_tx, "transcript"),
+        "start": gff["start"].astype(int) - 1,
+        "end": gff["end"].astype(int),
         "strand": gff["strand"],
-        "id": _attr(a, "ID"),
+        "id": ids,
         "name": _attr(a, "Name"),
-        "parent": _attr(a, "Parent"),
-        "note": _attr(a, "Note"),
-    })
+        "parent": parent,
+        "note": _attr(a, "Note").fillna(_attr(a, "description")),
+    })[keep]
+
+    tx_gene = dict(zip(df.id[df.type == "transcript"], df.parent[df.type == "transcript"]))
+    df["gene_id"] = df.id.where(df.type == "gene", df.parent)
+    df.loc[df.type == "exon", "gene_id"] = df.parent[df.type == "exon"].map(tx_gene)
+
     return df.sort_values(["contig", "start"]).reset_index(drop=True)
 
 def overlapping(features: pd.DataFrame, contig: str, start: int, end: int, types=KEEP) -> pd.DataFrame:
@@ -74,14 +101,12 @@ def feature_intervals(annotation: str, feature: str, contigs, only=None) -> pd.D
     gene_note = dict(zip(genes.id, genes.note.fillna("")))
 
     if feature == "gene":
-        out = genes.assign(gene_id=genes.id)
+        out = genes
     else:
-        mrna_gene = dict(zip(f.loc[f.type == "mRNA", "id"], f.loc[f.type == "mRNA", "parent"]))
-        exons = f[f.type == "exon"].drop_duplicates(["contig", "start", "end"])
-        out = exons.assign(gene_id=exons.parent.map(mrna_gene))
+        out = f[f.type == "exon"].drop_duplicates(["contig", "start", "end"])
 
     out = out.assign(
-        id = out.id.fillna(out.contig + ":" + out.start.astype(str)),
+        id=out.id.fillna(out.contig + ":" + out.start.astype(str) + "-" + out.end.astype(str)),
         gene=out.gene_id.map(gene_name).fillna(""),
         note=out.gene_id.map(gene_note).fillna("")
     )

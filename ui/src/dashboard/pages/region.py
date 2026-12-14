@@ -167,8 +167,7 @@ class Genes(RegionTab):
             return pn.Column(note, pn.pane.Markdown(f"No genes in {self.subtitle(res)}."))
 
         exons = feats[feats.type == "exon"]
-        mrna_gene = dict(zip(feats[feats.type == "mRNA"].id, feats[feats.type == "mRNA"].parent))
-        genes["exons"] = genes.id.map(exons.parent.map(mrna_gene).value_counts()).fillna(0).astype(int)
+        genes["exons"] = genes.id.map(exons.gene_id.value_counts()).fillna(0).astype(int)
         genes["length"] = genes.end - genes.start
 
         d = self.depth(res)

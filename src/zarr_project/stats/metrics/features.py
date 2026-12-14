@@ -6,7 +6,7 @@ from zarr_project.stats.models import FeatureParams
 from zarr_project.stats.registry import metric
 
 
-@metric(version=1)
+@metric(version=2)
 def feature_coverage(ds, params: FeatureParams):
     ds = apply_subset(ds, params)
     iv = feature_intervals(params.annotation, params.feature, ds.contig_id.values.tolist(), params.contigs)
