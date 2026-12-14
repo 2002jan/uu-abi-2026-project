@@ -5,6 +5,7 @@ from typing import Callable, ClassVar
 import panel as pn
 import param
 from panel.viewable import Viewable
+from param import Skip
 
 from dashboard.utils.state import AppState
 from zarr_project.stats.request import Request
@@ -17,6 +18,10 @@ class Tab(pn.viewable.Viewer):
     state = param.ClassSelector(class_=AppState)
     compute = param.Parameter(doc="ComputeService shared by all tabs")
     page = param.Parameter(doc="The Page that this tab belongs to")
+
+    def __init__(self, **params):
+        super().__init__(**params)
+        self._show: dict = {}
 
     def requests(self) -> list[Request]:
         return []
@@ -50,22 +55,45 @@ class Tab(pn.viewable.Viewer):
         except Exception as e:
             return pn.ui.Alert(object=f"**{type(e).__name__}:** {e}", severity="error")
 
+    def visible(self) -> bool:
+        return self.page.visible and self.page.active_tab is self
+
+    def _lazy(self, *values, view=None):
+        if not self.visible():
+            raise Skip
+
+        last = self._show.get(view)
+
+        if last is not None and all(a is b or (type(a) in (int, float, str, bool) and a == b) for a, b in zip(last, values)):
+            raise Skip
+
+        self._show[view] = values
+        return self._render(view=view)
+
+    def _deps(self, *options):
+        page = self.page
+        return [
+            *self._filter_deps(),
+            self.compute.param.version,
+            *(self.param[o] for o in options),
+            page.param.visible,
+            page.tab_widget.param.active
+        ]
+
     def _filter_deps(self):
         return [*(self.state.param[f] for f in AppState.FILTERS), *(self.page.param[p] for p in self.page.filters())]
 
     def bound(self, fn, *options):
-        deps = [*self._filter_deps(), self.compute.param.version, *(self.param[o] for o in options)]
-        return pn.panel(pn.bind(lambda *_: self._render(view=fn), *deps), loading_indicator=True)
+        return pn.panel(pn.bind(lambda *v: self._lazy(*v, view=fn), *self._deps(*options)), loading_indicator=True)
 
     def options_panel(self):
         opts = self.options()
         return pn.Param(self.param, parameters=opts, show_name=False, default_layout=pn.Row) if opts else None
 
     def __panel__(self):
-        deps = [*self._filter_deps(), self.compute.param.version, *(self.param[p] for p in self.options())]
         return pn.Column(
             self.options_panel(),
-            pn.panel(pn.bind(self._render, *deps), loading_indicator=True)
+            pn.panel(pn.bind(self._lazy, *self._deps(*self.options())), loading_indicator=True)
         )
 
 class Page(pn.viewable.Viewer):
@@ -76,6 +104,7 @@ class Page(pn.viewable.Viewer):
 
     state = param.ClassSelector(class_=AppState)
     compute = param.Parameter()
+    visible = param.Boolean(default=False, doc="Set by the app: is this page on screen")
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -103,7 +132,8 @@ class Page(pn.viewable.Viewer):
     def __init__(self, **params):
         super().__init__(**params)
         self.tabs: list[Tab] = sorted((cls(state=self.state, compute=self.compute, page=self) for cls in self._tab_classes), key=lambda t: t.order)
-        self.tab_widget = pn.ui.Tabs(*((t.title, t) for t in self.tabs), dynamic=True, sizing_mode="stretch_width")
+        self.tab_widget = pn.ui.Tabs(dynamic=True, sizing_mode="stretch_width")
+        self.tab_widget.extend((t.title, pn.panel(t)) for t in self.tabs)
 
     def filters(self) -> list[str]:
         return [p for p in self.param if p not in Page.param]

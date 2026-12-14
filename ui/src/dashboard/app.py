@@ -28,6 +28,13 @@ menu = pn.ui.TabMenu(
 
 main = pn.bind(lambda i: pages[i], menu.param.active)
 
+def _show(i):
+    for j, p in enumerate(pages):
+        p.visible = j == i
+
+menu.param.watch(lambda e: _show(e.new), "active")
+_show(menu.active)
+
 run_button = pn.ui.SplitButton(label="Run view", items=[{"label": "Run page"}])
 
 async def on_run(value):
