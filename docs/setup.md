@@ -220,11 +220,200 @@ changes that touch them, run `uv sync`. `uv run` also does this automatically.
 | `ModuleNotFoundError` in Jupyter | the notebook uses the wrong kernel. Start Jupyter with `uv run jupyter lab`, or select the `.venv` / "zarr-project" kernel |
 | something is weird with the environment | `rm -rf .venv && uv sync` rebuilds it from scratch (safe: `.venv` holds nothing of yours) |
 | `FileNotFoundError` for a dataset | check it is in `data/` (section 4); notebooks use `../data/…`, scripts run from the repo root use `data/…` |
-| computations run out of memory | reduce data before `.compute()`, process it in smaller pieces, or limit Dask workers: `dask.config.set(num_workers=4)` |
+| computations run out of memory | fewer threads or processes (`export ZARR_PROJECT_THREADS=4`), or on a cluster ask for more `--mem` (section 9) |
 
 ---
 
-## 9. Command cheat sheet
+## 9. Running on a cluster (SLURM)
+
+For datasets too large for a laptop, run the CLI and the dashboard on a compute node and view the
+dashboard in your laptop's browser through an SSH tunnel. Nothing else changes: same code, same
+cache format, same commands.
+
+### One-time setup
+
+Clone the repo on a **shared filesystem** (project storage, not `/tmp` or node-local scratch), then:
+
+```sh
+uv sync
+```
+
+Tell the code where the data and the cache live (put these in `~/.bashrc` or your job scripts):
+
+```sh
+export ZARR_PROJECT_DATA=/proj/<project>/data        # folder with the *.pbz stores and grouping CSVs
+export ZARR_PROJECT_CACHE=/proj/<project>/cache      # shared: CLI jobs and the dashboard reuse results
+```
+
+Relative paths are resolved from the repo root. Without these variables, `data/` and `.cache/` in
+the repo are used.
+
+### Threads or processes
+
+Dask uses every core it can see by default, which can be more than your allocation. The code
+reads the limit at compute time:
+
+| Variable | When |
+|---|---|
+| `SLURM_CPUS_PER_TASK` | set by SLURM inside a job (`-c N`); used automatically |
+| `ZARR_PROJECT_THREADS` | set it yourself to override, e.g. `export ZARR_PROJECT_THREADS=4`. With processes, it is the number of worker processes |
+| `ZARR_PROJECT_SCHEDULER` | `threads` (default) or `processes` |
+
+**Why processes:** zarr decodes every chunk on one shared I/O thread, so with threads the read
+speed stops at about 0.5–0.65 GB/s, however many cores you ask for. Each worker process has its
+own, so processes scale until the filesystem or the node is the limit.
+
+Measured on the cluster (192 samples, 13.6 TB uncompressed):
+
+| | Read speed | One-contig test |
+|---|---|---|
+| threads, 8 / 16 / 32 | 0.65 / 0.57 / 0.51–0.55 GB/s (probe) | 153 s (32 threads) |
+| **processes, 16** | **1.6–4.0 GB/s** (full runs below) | **31 s** |
+| processes, 32 | | 37 s, needs >16 GB |
+
+**When to use which:**
+
+- **Processes, 16 workers, one calculation per command:** batch jobs on big datasets.
+- **Threads:** the dashboard, and batches where calculations share reads
+  (`sample_mean sample_histogram` together). With processes, a chunk used by two calculations is
+  copied between processes, which made a shared batch about 2× *slower* than two separate runs.
+- More than 16 processes didn't help on our cluster (32 was slightly slower).
+
+**Never run calculations on the login node.** Start a job first.
+
+### Interactive: the dashboard on a compute node
+
+1. Get a node (adjust account, partition, cores, memory and time to your cluster):
+   ```sh
+   salloc -A <account> -p <partition> -c 8 --mem=32G -t 04:00:00
+   hostname                      # note the node name, e.g. r123
+   ```
+   On some clusters `salloc` gives you a shell on the login node. Then run the commands below with
+   `srun --pty bash` first, or prefix them with `srun`.
+2. Start the dashboard **without** `--show` (there is no browser on the node):
+   ```sh
+   uv run --package dashboard dashboard --port 5006
+   ```
+3. On your **laptop**, open a tunnel and browse to <http://localhost:5006/app>:
+   ```sh
+   ssh -N -L 5006:<node>:5006 <user>@<cluster-login-host>
+   ```
+   If port 5006 is taken (on the node or the laptop), pick another, e.g. `--port 5123` and
+   `-L 5123:<node>:5123`, and open `http://localhost:5123/app`.
+
+The dashboard stops when the job ends (`-t`). Results computed so far stay in the cache.
+
+> **Security:** the dashboard has no login. The tunnel keeps it off the internet, but other users
+> of the cluster can reach `<node>:5006` while it runs. If your cluster allows SSH to nodes where
+> you have a job, the safer variant is to listen on the node's loopback only and hop through the
+> login host:
+> ```sh
+> uv run --package dashboard dashboard --port 5006 --address 127.0.0.1     # on the node
+> ssh -N -J <user>@<cluster-login-host> -L 5006:localhost:5006 <user>@<node>  # on the laptop
+> ```
+
+### Batch: fill the cache with the CLI
+
+Long scans are best run as batch jobs. They write to the shared cache, so the dashboard shows the
+results without pressing **Run**. Use `--cache-only` to only fill the cache, or `--out-dir DIR`
+to also write `<calc>.csv` files.
+
+Plan first (on a compute node, not the login node):
+
+```sh
+uv run zarr-project info big                          # size, chunks, contigs
+uv run zarr-project estimate big sample_mean sample_histogram binned_depth --window 200000 \
+    --ignore-cache --probe --threads 8                # RAM, and time on threads
+```
+
+The probe measures **threads** speed. Don't use it with `ZARR_PROJECT_SCHEDULER=processes`:
+starting the workers dominates the short probe and it reports far too little. For processes, use
+the measured runs below as a guide.
+
+`precompute.sbatch`:
+
+```sh
+#!/bin/bash
+#SBATCH -A <account>
+#SBATCH -p <partition>
+#SBATCH -J zp-precompute
+#SBATCH -c 16
+#SBATCH --mem=32G
+#SBATCH -t 10:00:00
+#SBATCH -o logs/%x_%j.out      # logs/ must exist before sbatch
+
+set -euo pipefail
+
+DS=big                                   # dataset name in $ZARR_PROJECT_DATA, or a path
+cd /proj/<project>/uu-abi-2026-project
+
+export ZARR_PROJECT_DATA=/proj/<project>/data
+export ZARR_PROJECT_CACHE=/proj/<project>/cache
+export ZARR_PROJECT_SCHEDULER=processes
+export ZARR_PROJECT_THREADS=16
+
+run() {
+    echo "=== $(date '+%F %T') $*"
+    uv run --no-sync zarr-project batch "$DS" "$@" --cache-only --log-every 120
+}
+
+# One calculation per command: with processes, sharing reads is slower than reading twice
+run sample_mean
+run sample_histogram
+run binned_depth contig_mean --window 200000      # 200 kb = CONTIG_WINDOW and the PCA default
+
+echo "=== $(date '+%F %T') all done"
+```
+
+```sh
+uv sync && mkdir -p logs          # once, on the login node; --no-sync then skips it in the job
+sbatch precompute.sbatch
+tail -f logs/zp-precompute_<jobid>.out
+seff <jobid>                      # afterwards: run time and real peak memory
+```
+
+Measured with this script (192 samples, 13.6 TB uncompressed, 16 processes):
+
+| Command | Time | Read speed |
+|---|---|---|
+| `sample_mean` | 57 min | ~4.0 GB/s |
+| `sample_histogram` | 68 min | ~3.3 GB/s |
+| `binned_depth contig_mean --window 200000` | 140 min | ~1.6 GB/s |
+| **total** | **4.4 h** | (about 16 h on threads) |
+
+Notes:
+
+- **Every command caches its result as soon as it finishes.** If the job hits its time limit,
+  resubmit the same file: finished calculations then take seconds.
+- **`contig_mean`, `pca` and `relative_coverage` are derived:** they are never cached themselves.
+  The dashboard computes them instantly from the cached `binned_depth` (200 kb) and `sample_mean`.
+  `zarr-project estimate big contig_mean pca relative_coverage` should say *nothing to compute*.
+- **Progress:** in a job, `batch` prints a line every `--log-every` seconds with %, ETA and
+  memory (`rss`, which includes the worker processes).
+- **Cache housekeeping:** `zarr-project cache ls big` lists entries; `zarr-project cache rm big`
+  removes stale ones (`--dry-run` first).
+- **Benchmarking:** add `--no-cache` to `run`, or point `ZARR_PROJECT_CACHE` at an empty folder
+  (see the Benchmarking section of `docs/mvp-plan.md`).
+
+### Memory
+
+Memory grows with the number of workers and the chunk size (`zarr-project info`), not with
+genome length. Roughly 0.3 GB of Python per process, plus 2–3 chunks per worker:
+
+| Setup (chunks ~0.1 GB) | Peak |
+|---|---|
+| 8 threads | ~3 GB |
+| 16 processes | ~8–9 GB, fits `--mem=16G` |
+| 32 processes | ~16–17 GB: **killed** at 16 GB (`BrokenProcessPool`), fine with 32 GB |
+
+`BrokenProcessPool: A process in the process pool was terminated abruptly` means a worker was
+killed, almost always for memory. Check with `sacct -j <jobid> -o JobID,State,MaxRSS` and raise
+`--mem` or lower `ZARR_PROJECT_THREADS`. `estimate` doesn't yet count the per-process overhead,
+so add about 0.3 GB × workers to its number when using processes.
+
+---
+
+## 10. Command cheat sheet
 
 ```sh
 uv sync                       # create/update .venv from uv.lock

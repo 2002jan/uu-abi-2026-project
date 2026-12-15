@@ -1,0 +1,1204 @@
+diff -ruN a/bench/bench.sbatch b/bench/bench.sbatch
+--- a/bench/bench.sbatch	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/bench.sbatch	2026-12-14 13:58:20.453493895 +0100
+@@ -0,0 +1,33 @@
++#!/bin/bash
++#SBATCH -A <account>
++#SBATCH -p <partition>
++#SBATCH -J zp-bench
++#SBATCH -N 1
++#SBATCH --exclusive              # nobody else on the node: steadier timings
++#SBATCH -c 16                    # = cores in bench/config.toml
++#SBATCH --mem=64G
++#SBATCH -t 24:00:00
++#SBATCH -o logs/%x_%j.out
++# Usage:  sbatch bench/bench.sbatch monkeyflower        (logs/ must exist)
++#         sbatch bench/bench.sbatch leptidea
++# Extra arguments go to bench.run, e.g.  --only mean windows  or  --repeat 3
++
++set -euo pipefail
++DS=${1:?dataset name from bench/config.toml}
++shift
++CFG=bench/config.toml
++
++cd /proj/<project>/uu-abi-2026-project
++export ZARR_PROJECT_DATA=/proj/<project>/data
++# no ZARR_PROJECT_CACHE needed: every zarr-project case runs with --no-cache or an empty cache
++
++# module load mosdepth samtools d4tools   # if the tools come from modules
++
++echo "=== $(date '+%F %T') prep"
++.venv/bin/python -m bench.prep --config $CFG --dataset "$DS"
++echo "=== $(date '+%F %T') run"
++.venv/bin/python -m bench.run --config $CFG --dataset "$DS" "$@"
++echo "=== $(date '+%F %T') check"
++.venv/bin/python -m bench.check --config $CFG --dataset "$DS"
++.venv/bin/python -m bench.report --config $CFG
++echo "=== $(date '+%F %T') done"
+diff -ruN a/bench/cases.py b/bench/cases.py
+--- a/bench/cases.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/cases.py	2026-12-14 13:58:20.453308591 +0100
+@@ -0,0 +1,124 @@
++"""What gets run: one Case per (question, tool).
++
++A case is a list of shell commands run `jobs` at a time (one per sample for the per-file tools,
++a single command for zarr-project). Every tool gets `cores` cores in total.
++"""
++import shlex
++from dataclasses import dataclass, field
++from pathlib import Path
++
++from bench.common import Config, Dataset
++
++QUESTIONS = ["mean", "hist", "windows", "genes", "regions", "subset", "overview", "convert", "bam_to_d4"]
++
++# mosdepth answers several questions in one run, so it is timed once and reported under each
++SAME_RUN = {("hist", "mosdepth"): "mean", ("overview", "mosdepth"): "windows"}
++
++
++@dataclass
++class Case:
++    question: str
++    tool: str
++    cmds: list[str]
++    jobs: int = 1
++    env: dict = field(default_factory=dict)
++    samples: list[str] = field(default_factory=list)
++
++    @property
++    def name(self) -> str:
++        return f"{self.question}/{self.tool}"
++
++    def out(self, cfg: Config, d: Dataset) -> Path:
++        return cfg.work / d.name / "out" / self.question / self.tool
++
++
++def cases(cfg: Config, d: Dataset) -> list[Case]:
++    q, f, cores = cfg.q, cfg.filters, cfg.cores
++    w = cfg.work / d.name
++    zp, py = cfg.tool("zarr_project"), cfg.tool("python")
++    d4t, mos, st = cfg.tool("d4tools"), cfg.tool("mosdepth"), cfg.tool("samtools")
++    store = shlex.quote(str(d.store))
++    sub = d.subset(q["subset_samples"])
++    W = q["window"]
++    def outdir(question, tool):
++        return shlex.quote(str(cfg.work / d.name / "out" / question / tool))
++
++    found: list[Case] = []
++
++    # --- zarr-project: one command, both schedulers ---------------------------------------
++    for sched in ("threads", "processes"):
++        t = f"zarr-project-{sched}"
++        env = {"ZARR_PROJECT_SCHEDULER": sched, "ZARR_PROJECT_THREADS": str(cores)}
++        run = f"{zp} run {{calc}} --no-cache --quiet --out {{out}}/result.csv"
++        found += [
++            Case("mean", t, [run.format(calc=f"sample_mean {store}", out=outdir("mean", t))], env=env),
++            Case("hist", t, [run.format(calc=f"sample_histogram {store} --max-depth 1000", out=outdir("hist", t))], env=env),
++            Case("windows", t, [run.format(calc=f"binned_depth {store} --window {W}", out=outdir("windows", t))], env=env),
++            Case("subset", t, [run.format(calc=f"binned_depth {store} --window {W} --contigs {d.subset_contig} --samples {' '.join(sub)}",
++                                          out=outdir("subset", t))], env=env, samples=sub),
++            # batch has no --no-cache: it gets an empty cache folder instead (the runner empties it before every run)
++            Case("overview", t, [f"{zp} batch {store} sample_mean sample_histogram binned_depth --window {W} --max-depth 1000 "
++                                 f"--quiet --out-dir {outdir('overview', t)}"],
++                 env={**env, "ZARR_PROJECT_CACHE": str(cfg.work / d.name / "out" / "overview" / t / "cache")}),
++        ]
++        if d.annotation:
++            found.append(Case("genes", t, [run.format(calc=f"feature_coverage {store} --annotation {d.annotation} --feature gene",
++                                                      out=outdir("genes", t))], env=env))
++    found.append(Case("regions", "zarr-project", [f"{py} -m bench.region_lookup {store} {w}/regions.bed {w}/samples.txt "
++                                                  f"{outdir('regions', 'zarr-project')}/result.tsv"]))
++    if d.d4:
++        found.append(Case("convert", "zarr-project", [f"{py} -m bench.convert {w}/samples.txt {outdir('convert', 'zarr-project')} "
++                                                      f"--threads {cores} " + " ".join(shlex.quote(str(d.d4[s])) for s in d.samples)]))
++
++    # --- d4tools: one process per sample file -----------------------------------------------
++    if d.d4:
++        def per(question, args, samples=None, suffix=".tsv"):
++            samples = samples or d.samples
++            o = outdir(question, "d4tools")
++            return Case(question, "d4tools", [f"{d4t} {args.format(d4=shlex.quote(str(d.d4[s])))} > {o}/{s}{suffix}" for s in samples],
++                        jobs=cores, samples=samples)
++        regions = " ".join(f"{c}:{s}-{e}" for c, s, e in (line.split("\t") for line in _lines(w / "regions.bed")))
++        found += [
++            per("mean", "stat -s mean {d4}"),
++            per("hist", "stat -s hist {d4}"),
++            per("windows", f"stat -s mean -r {w}/windows.bed {{d4}}"),
++            per("subset", f"stat -s mean -r {w}/subset_windows.bed {{d4}}", sub),
++            per("regions", f"view {{d4}} {regions}"),
++        ]
++        if d.annotation:
++            found.append(per("genes", f"stat -s mean -r {w}/genes.bed {{d4}}"))
++
++    # --- mosdepth and samtools: one process per BAM ------------------------------------------
++    if d.bam:
++        mj, mt = max(cores // 4, 1), 3     # 4 cores per mosdepth: its -t adds decompression threads
++        def mosdepth(question, args, samples=None):
++            samples = samples or d.samples
++            o = outdir(question, "mosdepth")
++            return Case(question, "mosdepth", [f"{mos} -t {mt} {f['mosdepth']} {args} {o}/{s} {shlex.quote(str(d.bam[s]))}" for s in samples],
++                        jobs=mj, samples=samples)
++        def samtools(question, args, samples=None, suffix=".tsv"):
++            samples = samples or d.samples
++            o = outdir(question, "samtools")
++            return Case(question, "samtools", [f"{st} {args.format(bam=shlex.quote(str(d.bam[s])))} > {o}/{s}{suffix}" for s in samples],
++                        jobs=cores, samples=samples)
++        found += [
++            mosdepth("mean", "-n"),                                    # also writes the histogram (.dist.txt)
++            mosdepth("windows", f"-n --by {W}"),                       # also mean + histogram = the overview
++            mosdepth("subset", f"-n -c {d.subset_contig} --by {W}", sub),
++            mosdepth("bam_to_d4", "--d4"),
++            samtools("mean", f"coverage {f['samtools_coverage']} {{bam}}"),
++            samtools("windows", f"bedcov {f['samtools_bedcov']} {w}/windows.bed {{bam}}"),
++            samtools("subset", f"bedcov {f['samtools_bedcov']} {w}/subset_windows.bed {{bam}}", sub),
++            samtools("regions", f"depth -a {f['samtools_depth']} -b {w}/regions.bed {{bam}}"),
++        ]
++        if d.annotation:
++            found += [mosdepth("genes", f"-n --by {w}/genes.bed"),
++                      samtools("genes", f"bedcov {f['samtools_bedcov']} {w}/genes.bed {{bam}}")]
++
++    for c in found:
++        c.samples = c.samples or d.samples
++    return found
++
++
++def _lines(path: Path) -> list[str]:
++    return [x for x in path.read_text().splitlines() if x.strip()]
+diff -ruN a/bench/check.py b/bench/check.py
+--- a/bench/check.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/check.py	2026-12-14 13:58:20.453377411 +0100
+@@ -0,0 +1,255 @@
++"""Do the tools give the same answers? Reads the outputs of the last repeat, brings every tool's
++output into one table per question and compares it with zarr-project's.
++
++    python -m bench.check --config bench/config.toml --dataset monkeyflower
++"""
++import argparse
++from pathlib import Path
++
++import numpy as np
++import pandas as pd
++
++from bench.cases import SAME_RUN
++from bench.common import Config, Dataset
++
++OURS = {"regions": "zarr-project"}           # everything else: zarr-project-threads
++KEYS = {"mean": ["sample"], "hist": ["sample", "depth"], "windows": ["sample", "contig", "start", "end"],
++        "regions": ["sample", "contig", "start", "end"]}
++KEYS["subset"] = KEYS["genes"] = KEYS["windows"]
++# mosdepth prints 2 decimals; its histogram is a cumulative fraction
++TOLERANCE = {("hist", "mosdepth"): 0.006, "mosdepth": 0.006, "default": 1e-3}
++
++# Differences we understand. D4_127: mosdepth's D4 writer (0.3.14 too) sometimes stores a deep position
++# as 127 (e.g. 929 -> 127 next to a sharp drop in depth). ~0.0007% of all depth, but a short scaffold's
++# mean can move by ~1. Everything read from the D4 files (store, d4tools) has it; the BAM tools don't,
++# so there the store is always LOWER.
++D4_127 = "BAM tools see depth the D4 files lost (D4 stores some deep positions as 127)"
++KNOWN = {
++    **{(q, t): D4_127 for q in ("windows", "genes", "subset", "regions", "mean", "hist") for t in ("mosdepth", "samtools")},
++    ("mean", "samtools"): "samtools coverage can't count deletions (no -J), so its mean is ~0.5% lower",
++}
++
++
++def _files(folder: Path, pattern: str):
++    return sorted(folder.glob(pattern))
++
++
++def _sample(path: Path, suffix: str) -> str:
++    return path.name.removesuffix(suffix)
++
++
++# ---------- readers: (folder, dataset) -> DataFrame with KEYS[question] + "value" ----------
++
++def zp_mean(o, d):
++    df = pd.read_csv(o / "result.csv")
++    return df.rename(columns={"sample_mean": "value"})[["sample", "value"]]
++
++
++def zp_hist(o, d):
++    df = pd.read_csv(o / "result.csv")
++    return df.rename(columns={"depth_value": "depth", "sample_histogram": "value"})[["sample", "depth", "value"]]
++
++
++def zp_windows(o, d):
++    df = pd.read_csv(o / "result.csv")
++    value = [c for c in df.columns if c in ("binned_depth", "feature_coverage")][0]
++    df = df.rename(columns={"region_contig": "contig", "region_start": "start", "region_end": "end", value: "value"})
++    return df[["sample", "contig", "start", "end", "value"]]
++
++
++def zp_regions(o, d, regions=None):
++    return pd.read_csv(o / "result.tsv", sep="\t").rename(columns={"sum": "value"})
++
++
++def d4_mean(o, d):
++    rows = []
++    for f in _files(o, "*.tsv"):
++        t = pd.read_csv(f, sep="\t", header=None, names=["contig", "start", "end", "mean"])
++        rows.append((_sample(f, ".tsv"), (t["mean"] * (t.end - t.start)).sum() / sum(d.contigs.values())))
++    return pd.DataFrame(rows, columns=["sample", "value"])
++
++
++def d4_hist(o, d):
++    parts = []
++    for f in _files(o, "*.tsv"):
++        t = pd.read_csv(f, sep="\t", header=None, names=["depth", "value"], dtype={"depth": str})
++        t = t[t.depth != "<0"]
++        t["depth"] = t.depth.str.replace(">", "", regex=False).astype(int)   # ">1000" is the tail bin
++        parts.append(t.assign(sample=_sample(f, ".tsv")))
++    return pd.concat(parts)[["sample", "depth", "value"]]
++
++
++def d4_windows(o, d):
++    parts = [pd.read_csv(f, sep="\t", header=None, names=["contig", "start", "end", "value"]).assign(sample=_sample(f, ".tsv"))
++             for f in _files(o, "*.tsv")]
++    return pd.concat(parts)
++
++
++def _sum_by_region(df: pd.DataFrame, regions: pd.DataFrame, pos: str, weight=None) -> pd.DataFrame:
++    """Assign rows (by `pos`) to the sorted, non-overlapping regions and sum value x weight."""
++    out = []
++    for c, r in regions.groupby("contig", sort=False):
++        x = df[df.contig == c]
++        i = np.searchsorted(r.start.values, x[pos].values, side="right") - 1
++        ok = (i >= 0) & (x[pos].values < r.end.values[np.clip(i, 0, None)])
++        v = (x.value.values * (x[weight].values if weight else 1))[ok]
++        sums = np.bincount(i[ok], weights=v, minlength=len(r))
++        out.append(r.assign(value=sums))
++    return pd.concat(out)
++
++
++def d4_regions(o, d, regions):
++    parts = []
++    for f in _files(o, "*.tsv"):
++        t = pd.read_csv(f, sep="\t", header=None, names=["contig", "start", "end", "value"])
++        t["len"] = t.end - t.start
++        parts.append(_sum_by_region(t, regions, "start", "len").assign(sample=_sample(f, ".tsv")))
++    return pd.concat(parts)
++
++
++def mos_mean(o, d):
++    rows = []
++    for f in _files(o, "*.mosdepth.summary.txt"):
++        t = pd.read_csv(f, sep="\t")
++        t = t[(t.chrom != "total") & ~t.chrom.str.endswith("_region")]
++        rows.append((_sample(f, ".mosdepth.summary.txt"), t.bases.sum() / sum(d.contigs.values())))   # exact, not the 2-decimal mean
++    return pd.DataFrame(rows, columns=["sample", "value"])
++
++
++def mos_hist(o, d):
++    parts = []
++    for f in _files(o, "*.mosdepth.global.dist.txt"):
++        t = pd.read_csv(f, sep="\t", header=None, names=["contig", "depth", "value"])
++        parts.append(t[t.contig == "total"].assign(sample=_sample(f, ".mosdepth.global.dist.txt")))
++    return pd.concat(parts)[["sample", "depth", "value"]]
++
++
++def mos_windows(o, d):
++    parts = [pd.read_csv(f, sep="\t", header=None, usecols=[0, 1, 2, 3], names=["contig", "start", "end", "value"])
++             .assign(sample=_sample(f, ".regions.bed.gz")) for f in _files(o, "*.regions.bed.gz")]
++    return pd.concat(parts)
++
++
++def st_mean(o, d):
++    rows = []
++    for f in _files(o, "*.tsv"):
++        t = pd.read_csv(f, sep="\t")
++        rows.append((_sample(f, ".tsv"), (t.meandepth * (t.endpos - t.startpos + 1)).sum() / sum(d.contigs.values())))
++    return pd.DataFrame(rows, columns=["sample", "value"])
++
++
++def st_windows(o, d):
++    parts = []
++    for f in _files(o, "*.tsv"):
++        t = pd.read_csv(f, sep="\t", header=None, names=["contig", "start", "end", "sum"])
++        parts.append(t.assign(value=t["sum"] / (t.end - t.start), sample=_sample(f, ".tsv")).drop(columns="sum"))
++    return pd.concat(parts)
++
++
++def st_regions(o, d, regions):
++    parts = []
++    for f in _files(o, "*.tsv"):
++        t = pd.read_csv(f, sep="\t", header=None, names=["contig", "pos", "value"])
++        t["pos"] -= 1                                                    # samtools positions are 1-based
++        parts.append(_sum_by_region(t, regions, "pos").assign(sample=_sample(f, ".tsv")))
++    return pd.concat(parts)
++
++
++READERS = {
++    ("mean", "zp"): zp_mean, ("hist", "zp"): zp_hist, ("windows", "zp"): zp_windows, ("subset", "zp"): zp_windows,
++    ("genes", "zp"): zp_windows, ("regions", "zp"): zp_regions,
++    ("mean", "d4tools"): d4_mean, ("hist", "d4tools"): d4_hist, ("windows", "d4tools"): d4_windows,
++    ("subset", "d4tools"): d4_windows, ("genes", "d4tools"): d4_windows, ("regions", "d4tools"): d4_regions,
++    ("mean", "mosdepth"): mos_mean, ("hist", "mosdepth"): mos_hist, ("windows", "mosdepth"): mos_windows,
++    ("subset", "mosdepth"): mos_windows, ("genes", "mosdepth"): mos_windows,
++    ("mean", "samtools"): st_mean, ("windows", "samtools"): st_windows, ("subset", "samtools"): st_windows,
++    ("genes", "samtools"): st_windows, ("regions", "samtools"): st_regions,
++}
++
++
++def read(question: str, tool: str, cfg: Config, d: Dataset, regions: pd.DataFrame) -> pd.DataFrame | None:
++    run_q = SAME_RUN.get((question, tool), question)            # mosdepth's histogram comes from its mean run
++    o = cfg.work / d.name / "out" / run_q / tool
++    fn = READERS.get((question, "zp" if tool.startswith("zarr-project") else tool))
++    if fn is None or not o.exists() or not any(o.iterdir()):
++        return None
++    df = fn(o, d, regions) if question == "regions" else fn(o, d)
++    df["sample"] = df["sample"].astype(str)
++    return df
++
++
++def _cumulative(h: pd.DataFrame) -> pd.DataFrame:
++    """Counts per depth -> fraction of positions with depth >= d, like mosdepth's dist file."""
++    h = h.sort_values(["sample", "depth"])
++    total = h.groupby("sample").value.transform("sum")
++    rev = h.iloc[::-1].groupby("sample").value.cumsum().iloc[::-1]
++    return h.assign(value=rev / total)
++
++
++def compare(ours: pd.DataFrame, theirs: pd.DataFrame, keys: list[str], tol: float) -> dict:
++    m = ours.merge(theirs, on=keys, how="outer", suffixes=("_ours", "_theirs"), indicator=True)
++    both = m[m._merge == "both"]
++    diff = (both.value_ours - both.value_theirs).abs()
++    scale = np.maximum(both.value_ours.abs(), 1.0)                 # absolute below 1, relative above
++    bad = diff / scale > tol
++    lower = (both.value_ours < both.value_theirs)[bad]
++    return {"compared": len(both), "only_ours": int((m._merge == "left_only").sum()),
++            "only_theirs": int((m._merge == "right_only").sum()), "max_abs_diff": float(diff.max()) if len(diff) else 0.0,
++            "beyond_tolerance": int(bad.sum()), "ours_lower": int(lower.sum()), "tolerance": tol}
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--config", required=True)
++    ap.add_argument("--dataset", required=True)
++    a = ap.parse_args(argv)
++    cfg = Config.load(a.config)
++    d = cfg.dataset(a.dataset)
++    regions = pd.read_csv(cfg.work / d.name / "regions.bed", sep="\t", header=None, names=["contig", "start", "end"])
++
++    rows = []
++    for question, keys in KEYS.items():
++        ours = read(question, OURS.get(question, "zarr-project-threads"), cfg, d, regions)
++        if ours is None:
++            continue
++        for tool in ["zarr-project-processes", "d4tools", "mosdepth", "samtools"]:
++            theirs = read(question, tool, cfg, d, regions)
++            if theirs is None:
++                continue
++            theirs = theirs[theirs["sample"].isin(set(ours["sample"]))]
++            mine = ours[ours["sample"].isin(set(theirs["sample"]))]
++            if question == "hist" and tool == "mosdepth":
++                mine = _cumulative(mine)
++                top = min(mine.depth.max(), theirs.depth.max())           # ours stops at the tail bin
++                mine, theirs = mine[mine.depth <= top], theirs[theirs.depth <= top]
++            if question == "hist" and tool != "mosdepth":
++                cap = int(min(mine.depth.max(), theirs.depth.max()))   # the tail bin may be named differently
++                mine = mine.assign(depth=mine.depth.clip(upper=cap)).groupby(["sample", "depth"], as_index=False).value.sum()
++                theirs = theirs.assign(depth=theirs.depth.clip(upper=cap)).groupby(["sample", "depth"], as_index=False).value.sum()
++            tol = TOLERANCE.get((question, tool), TOLERANCE.get(tool, TOLERANCE["default"]))
++            r = {"dataset": d.name, "question": question, "tool": tool, **compare(mine, theirs, keys, tol)}
++            known = KNOWN.get((question, tool), "")
++            # the D4 explanation only holds if the store is lower in every differing row
++            if r["beyond_tolerance"] and known == D4_127 and r["ours_lower"] != r["beyond_tolerance"]:
++                known = ""
++            r["explained"] = known if r["beyond_tolerance"] else ""
++            rows.append(r)
++
++    res = pd.DataFrame(rows)
++    path = cfg.results / "agreement.csv"
++    old = pd.read_csv(path) if path.exists() else pd.DataFrame()
++    if len(old):
++        old = old[old.dataset != d.name]
++    pd.concat([old, res]).to_csv(path, index=False)
++    with pd.option_context("display.width", 200, "display.max_columns", 20):
++        print(res.to_string(index=False))
++    if res.empty:
++        return
++    unexplained = res[((res.beyond_tolerance > 0) & (res.explained == "")) | (res.only_ours > 0) | (res.only_theirs > 0)]
++    for e in sorted(set(res.explained) - {""}):
++        print(f"\nexplained: {e}")
++    print("\nall differences are explained" if unexplained.empty else f"\nUNEXPLAINED DIFFERENCES in {len(unexplained)} comparisons, see above")
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/bench/common.py b/bench/common.py
+--- a/bench/common.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/common.py	2026-12-14 13:58:20.453255230 +0100
+@@ -0,0 +1,111 @@
++"""Configuration and dataset lookup shared by the benchmark scripts."""
++import glob
++import os
++import tomllib
++from dataclasses import dataclass, field
++from pathlib import Path
++
++PKG = Path(__file__).resolve().parent.parent           # the folder that contains bench/
++REPO = Path(os.environ.get("BENCH_REPO", PKG))          # the project: .venv, data/ (override for testing)
++
++
++@dataclass
++class Config:
++    path: Path
++    raw: dict
++
++    @classmethod
++    def load(cls, path: str | Path) -> "Config":
++        path = Path(path)
++        with open(path, "rb") as f:
++            return cls(path, tomllib.load(f))
++
++    def dir(self, key: str) -> Path:
++        p = Path(self.raw[key])
++        return p if p.is_absolute() else REPO / p
++
++    @property
++    def work(self) -> Path:
++        return self.dir("work")
++
++    @property
++    def results(self) -> Path:
++        return self.dir("results")
++
++    @property
++    def cores(self) -> int:
++        return int(self.raw["cores"])
++
++    @property
++    def q(self) -> dict:
++        return self.raw["questions"]
++
++    @property
++    def filters(self) -> dict:
++        return self.raw["filters"]
++
++    def tool(self, name: str) -> str:
++        return self.raw["tools"][name].format(repo=REPO, work=self.work)
++
++    def dataset(self, name: str) -> "Dataset":
++        return Dataset.open(name, self.raw["datasets"][name], self)
++
++
++@dataclass
++class Dataset:
++    name: str
++    store: Path
++    samples: list[str]
++    contigs: dict[str, int]                       # name -> length, in store order
++    d4: dict[str, Path] = field(default_factory=dict)
++    bam: dict[str, Path] = field(default_factory=dict)
++    annotation: str | None = None
++    subset_contig: str = ""
++
++    @classmethod
++    def open(cls, name: str, raw: dict, cfg: Config) -> "Dataset":
++        from zarr_project.data import load_dataset
++        from zarr_project.paths import DATA_DIR
++
++        store = Path(raw["store"])
++        store = store if store.is_absolute() or store.exists() else DATA_DIR / (raw["store"] + ("" if raw["store"].endswith(".pbz") else ".pbz"))
++        ds = load_dataset(store)
++        samples = [str(s) for s in ds.sample.values.tolist()]
++        if raw.get("samples"):
++            missing = set(raw["samples"]) - set(samples)
++            if missing:
++                raise SystemExit(f"{name}: samples not in the store: {sorted(missing)}")
++            samples = list(raw["samples"])
++        contigs = dict(zip([str(c) for c in ds.contig_id.values.tolist()], [int(x) for x in ds.contig_length.values.tolist()]))
++
++        d = cls(name, store, samples, contigs, annotation=raw.get("annotation"))
++        d.d4 = _files(raw.get("d4"), samples, name, "d4")
++        d.bam = _files(raw.get("bam"), samples, name, "bam")
++        d.subset_contig = raw.get("subset_contig", cfg.q.get("subset_contig", "")) or ""
++        if d.subset_contig not in contigs:
++            d.subset_contig = next(iter(contigs))
++        return d
++
++    def subset(self, n: int) -> list[str]:
++        """n samples spread over the list (not the first n, which are often one population)."""
++        n = min(n, len(self.samples))
++        step = len(self.samples) / n
++        return [self.samples[int(i * step)] for i in range(n)]
++
++
++def _files(pattern: str | None, samples: list[str], ds: str, kind: str) -> dict[str, Path]:
++    """sample -> file for a pattern with {sample} (and optionally a * glob). Fails early on anything missing."""
++    if not pattern:
++        return {}
++    out, problems = {}, []
++    for s in samples:
++        p = pattern.format(sample=s)
++        p = p if Path(p).is_absolute() else str(REPO / p)
++        hits = sorted(glob.glob(p))
++        if len(hits) != 1:
++            problems.append(f"{s}: {len(hits)} files match {p}")
++        else:
++            out[s] = Path(hits[0])
++    if problems:
++        raise SystemExit(f"{ds} {kind}: every sample needs exactly one file\n  " + "\n  ".join(problems[:10]))
++    return out
+diff -ruN a/bench/config.local.toml b/bench/config.local.toml
+--- a/bench/config.local.toml	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/config.local.toml	2026-12-14 13:58:20.453516100 +0100
+@@ -0,0 +1,37 @@
++# Local smoke test: tools from containers, 3 samples, 2 repeats. Timings are NOT comparable here:
++# a containerised tool runs outside our process tree, so its CPU and memory are not seen.
++
++work = "bench-local/work"
++results = "bench-local/results"
++
++cores = 4
++repeat = 2
++seed = 1
++
++[tools]
++zarr_project = ".venv/bin/zarr-project"
++python = ".venv/bin/python"
++# same paths inside the container as outside, so commands are identical to the cluster ones
++d4tools = "podman run --rm -i --security-opt label=disable -v {repo}:{repo} -v {work}:{work} -w {repo} quay.io/biocontainers/d4tools:0.3.11.post0--hedeb820_0 d4tools"
++mosdepth = "podman run --rm -i --security-opt label=disable -v {repo}:{repo} -v {work}:{work} -w {repo} quay.io/biocontainers/mosdepth:0.3.14--h87be163_2 mosdepth"
++samtools = "podman run --rm -i --security-opt label=disable -v {repo}:{repo} -v {work}:{work} -w {repo} quay.io/biocontainers/samtools:1.25--h9dcdb79_0 samtools"
++
++[filters]
++mosdepth = "-Q 10 -x"
++samtools_depth = "-Q 10 -J"
++samtools_bedcov = "-Q 10"
++samtools_coverage = "-q 10"
++
++[questions]
++window = 200_000
++regions = 50
++region_length = 10_000
++subset_samples = 2
++subset_contig = "LG9"
++
++[datasets.monkeyflower]
++store = "monkeyflower_full"
++d4 = "data/bench-sample/monkeyflower/d4/{sample}.per-base.d4"
++bam = "data/bench-sample/monkeyflower/bam/{sample}/*.sort.md.bam"
++annotation = "MAUR_annotation_functional_submission.gff"
++samples = ["ARI-159_83", "GRA-T101", "PUN-R-JMC"]   # only these have BAMs here
+diff -ruN a/bench/config.toml b/bench/config.toml
+--- a/bench/config.toml	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/config.toml	2026-12-14 13:58:20.453471867 +0100
+@@ -0,0 +1,43 @@
++# Benchmark configuration for the cluster. Paths are relative to the repo root unless absolute.
++# A local test copy (containers instead of installed tools) is in config.local.toml.
++
++work = "bench-work"        # tool outputs (overwritten by every repeat) and the prepared BED files
++results = "bench-results"  # results.jsonl, storage.jsonl, agreement.csv, report.md
++
++cores = 16                 # every tool gets this many cores
++repeat = 5
++seed = 1                   # case order per repeat and the random regions
++
++# How each tool is started. {threads} is filled in per case.
++[tools]
++zarr_project = ".venv/bin/zarr-project"
++python = ".venv/bin/python"
++d4tools = "d4tools"
++mosdepth = "mosdepth"
++samtools = "samtools"
++
++# Read filters that reproduce the D4 files (found by matching LG9 of three monkeyflower BAMs):
++# mosdepth -Q 10 -x  ==  samtools depth -a -Q 10 -J  (fast mode counts deletions, no overlap correction)
++[filters]
++mosdepth = "-Q 10 -x"
++samtools_depth = "-Q 10 -J"
++samtools_bedcov = "-Q 10"          # bedcov counts deletions by default (-j would turn that off)
++samtools_coverage = "-q 10"
++
++[questions]
++window = 200_000
++regions = 1000             # random region lookups
++region_length = 10_000
++subset_samples = 10        # the "few samples, one contig" case
++subset_contig = "LG1"
++
++[datasets.monkeyflower]
++store = "monkeyflower_full"                                  # name in the data folder, or a path
++d4 = "data/bench-sample/monkeyflower/d4/{sample}.per-base.d4"
++bam = "data/bench-sample/monkeyflower/bam/{sample}/*.sort.md.bam"   # one match per sample
++annotation = "MAUR_annotation_functional_submission.gff"
++
++[datasets.leptidea]
++store = "leptidea"
++d4 = "data/bench-sample/leptidea/d4/d4/{sample}.per-base.d4"
++subset_contig = ""          # empty: the first contig of the store
+diff -ruN a/bench/convert.py b/bench/convert.py
+--- a/bench/convert.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/convert.py	2026-12-14 13:58:20.453428061 +0100
+@@ -0,0 +1,23 @@
++"""D4 -> store conversion, for the one-off cost of the store: convert SAMPLES OUT_DIR D4..."""
++import argparse
++import shutil
++from pathlib import Path
++
++import pbzarr
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("samples")
++    ap.add_argument("out", type=Path)
++    ap.add_argument("d4", nargs="+")
++    ap.add_argument("--threads", type=int)
++    a = ap.parse_args()
++    names = Path(a.samples).read_text().split()
++    dest = a.out / "store.pbz"
++    shutil.rmtree(dest, ignore_errors=True)
++    pbzarr.import_d4(dest, "depth", list(zip(a.d4, names, strict=True)), dim="sample", threads=a.threads)
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/bench/pexec.py b/bench/pexec.py
+--- a/bench/pexec.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/pexec.py	2026-12-14 13:58:20.453331715 +0100
+@@ -0,0 +1,33 @@
++"""Run shell commands from a file, `--jobs` at a time; exit non-zero if any fails.
++
++The runner measures this process and everything it starts, so per-sample tools and
++zarr-project are timed the same way (one extra small Python process for both).
++"""
++import argparse
++import subprocess
++import sys
++from concurrent.futures import ThreadPoolExecutor
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--jobs", type=int, default=1)
++    ap.add_argument("commands")
++    a = ap.parse_args()
++    cmds = [c for c in open(a.commands).read().splitlines() if c.strip()]
++
++    def run(cmd):
++        p = subprocess.run(["bash", "-o", "pipefail", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
++        return cmd, p.returncode, p.stderr[-2000:]
++
++    failed = 0
++    with ThreadPoolExecutor(a.jobs) as pool:
++        for cmd, code, err in pool.map(run, cmds):
++            if code:
++                failed += 1
++                print(f"FAILED ({code}): {cmd[:300]}\n{err}", file=sys.stderr)
++    sys.exit(1 if failed else 0)
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/bench/prep.py b/bench/prep.py
+--- a/bench/prep.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/prep.py	2026-12-14 13:58:20.453284434 +0100
+@@ -0,0 +1,102 @@
++"""Write the inputs every tool shares (BED files, sample lists) and measure storage.
++
++    python -m bench.prep --config bench/config.toml --dataset monkeyflower
++"""
++import argparse
++import json
++from pathlib import Path
++
++import numpy as np
++import pandas as pd
++
++from bench.common import Config, Dataset
++
++
++def windows(contigs: dict[str, int], size: int) -> pd.DataFrame:
++    """Fixed windows that stop at contig ends, like binned_depth."""
++    rows = [(c, s, min(s + size, n)) for c, n in contigs.items() for s in range(0, n, size)]
++    return pd.DataFrame(rows, columns=["contig", "start", "end"])
++
++
++def random_regions(contigs: dict[str, int], n: int, length: int, seed: int) -> pd.DataFrame:
++    """n non-overlapping regions, placed with probability proportional to contig length."""
++    rng = np.random.default_rng(seed)
++    names = [c for c, L in contigs.items() if L >= length]
++    lengths = np.array([contigs[c] for c in names], dtype=float)
++    picked = set()
++    while len(picked) < n:
++        c = names[rng.choice(len(names), p=lengths / lengths.sum())]
++        start = int(rng.integers(0, contigs[c] - length + 1)) // length * length   # aligned, so never overlapping
++        picked.add((c, start, start + length))
++    order = {c: i for i, c in enumerate(contigs)}
++    return pd.DataFrame(sorted(picked, key=lambda r: (order[r[0]], r[1])), columns=["contig", "start", "end"])
++
++
++def genes(d: Dataset) -> pd.DataFrame:
++    from zarr_project.annotations import feature_intervals
++    g = feature_intervals(d.annotation, "gene", list(d.contigs))
++    order = {c: i for i, c in enumerate(d.contigs)}
++    g = g.drop_duplicates(["contig", "start", "end"])
++    return g.sort_values(["contig", "start"], key=lambda s: s.map(order) if s.name == "contig" else s)[["contig", "start", "end"]]
++
++
++def write_bed(df: pd.DataFrame, path: Path):
++    df.to_csv(path, sep="\t", header=False, index=False)
++
++
++def du(paths: list[Path]) -> dict:
++    """Apparent bytes, bytes on disk and file count of files/directories."""
++    apparent = disk = files = 0
++    for p in paths:
++        for f in ([p] if p.is_file() else (x for x in p.rglob("*") if x.is_file())):
++            st = f.stat()
++            apparent += st.st_size
++            disk += st.st_blocks * 512
++            files += 1
++    return {"apparent_gb": apparent / 1e9, "disk_gb": disk / 1e9, "files": files}
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--config", required=True)
++    ap.add_argument("--dataset", required=True)
++    a = ap.parse_args(argv)
++
++    cfg = Config.load(a.config)
++    d = cfg.dataset(a.dataset)
++    q = cfg.q
++    out = cfg.work / d.name
++    out.mkdir(parents=True, exist_ok=True)
++    cfg.results.mkdir(parents=True, exist_ok=True)
++
++    sub = d.subset(q["subset_samples"])
++    write_bed(windows(d.contigs, q["window"]), out / "windows.bed")
++    write_bed(windows({d.subset_contig: d.contigs[d.subset_contig]}, q["window"]), out / "subset_windows.bed")
++    write_bed(random_regions(d.contigs, q["regions"], q["region_length"], cfg.raw["seed"]), out / "regions.bed")
++    (out / "samples.txt").write_text("\n".join(d.samples) + "\n")
++    (out / "subset_samples.txt").write_text("\n".join(sub) + "\n")
++    if d.annotation:
++        write_bed(genes(d), out / "genes.bed")
++
++    # every tool reads the BAM index too; fail now rather than inside a job
++    for s, b in d.bam.items():
++        if not (Path(str(b) + ".bai").exists() or b.with_suffix(".bai").exists()):
++            raise SystemExit(f"{s}: no index next to {b}")
++
++    sizes = {"store": du([d.store])}
++    if d.d4:
++        sizes["d4"] = du(list(d.d4.values()))
++    if d.bam:
++        sizes["bam"] = du([p for b in d.bam.values() for p in (b, Path(str(b) + ".bai"), b.with_suffix(".bai")) if p.exists()])
++    with open(cfg.results / "storage.jsonl", "a") as f:
++        for fmt, v in sizes.items():
++            f.write(json.dumps({"dataset": d.name, "format": fmt, "samples": len(d.samples), **v}) + "\n")
++
++    print(f"{d.name}: {len(d.samples)} samples, {len(d.contigs)} contigs, subset {sub} on {d.subset_contig}")
++    for fmt, v in sizes.items():
++        print(f"  {fmt:<6} {v['apparent_gb']:8.2f} GB apparent  {v['disk_gb']:8.2f} GB on disk  {v['files']:>7} files")
++    print(f"  inputs in {out}")
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/bench/README.md b/bench/README.md
+--- a/bench/README.md	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/README.md	2026-12-14 13:58:20.453536395 +0100
+@@ -0,0 +1,64 @@
++# Benchmark: zarr-project vs d4tools, mosdepth and samtools
++
++Times the same questions with every tool, checks that the answers agree, and reports wall time,
++CPU time, peak memory (all processes of a run together), bytes read and storage size.
++
++| question | zarr-project | d4tools (D4) | mosdepth (BAM) | samtools (BAM) |
++|---|---|---|---|---|
++| `mean` per sample | `sample_mean` | `stat -s mean` | `-n` (summary) | `coverage` |
++| `hist` depth histogram | `sample_histogram` | `stat -s hist` | same run as `mean` | – |
++| `windows` 200 kb | `binned_depth` | `stat -r windows.bed` | `--by 200000` | `bedcov` |
++| `genes` | `feature_coverage` | `stat -r genes.bed` | `--by genes.bed` | `bedcov` |
++| `regions` many 10 kb lookups | `pbzarr.region` | `view` | – | `depth -a -b` |
++| `subset` few samples, one contig | `--samples --contigs` | those files | `-c` | `bedcov` |
++| `overview` mean + hist + windows | `batch` | – | same run as `windows` | – |
++| `convert` D4 → store | `pbzarr.import_d4` | – | – | – |
++| `bam_to_d4` | – | – | `--d4` | – |
++
++zarr-project runs with both schedulers (`-threads`, `-processes`). Per-file tools run one process
++per sample, `cores` at a time (mosdepth: `cores / 4` at a time with 4 threads each).
++
++## Read filters
++
++The D4 files were made with `mosdepth -Q 10 -x` (found by matching three BAMs position by position).
++`samtools depth -a -Q 10 -J` gives identical depth. `samtools coverage` can't count deletions, so its
++mean is ~0.5 % lower: reported as an explained difference.
++
++**Known D4 issue:** mosdepth's D4 output (0.3.14 too) sometimes stores a deep position as 127
++(e.g. true depth 929). That is ~0.0007 % of all depth, but a short high-depth scaffold's mean can
++move by ~1. The store and d4tools (both read the D4 files) have it; the BAM tools don't.
++`bench.check` labels these differences when the store is lower in every differing row.
++
++## Running
++
++```sh
++mkdir -p logs
++sbatch bench/bench.sbatch monkeyflower      # prep, 5 interleaved repeats, check, report
++sbatch bench/bench.sbatch leptidea          # no BAMs: store + D4 only
++```
++
++Edit `bench/config.toml` first (paths, `cores`) and the `#SBATCH` lines. Steps one by one:
++
++```sh
++python -m bench.prep   --config bench/config.toml --dataset monkeyflower   # BED files, storage sizes
++python -m bench.run    --config bench/config.toml --dataset monkeyflower --dry-run
++python -m bench.run    --config bench/config.toml --dataset monkeyflower [--only mean windows] [--tools d4tools] [--repeat 1]
++python -m bench.check  --config bench/config.toml --dataset monkeyflower   # agreement.csv
++python -m bench.report --config bench/config.toml                          # report.md, summary.csv, *.png
++```
++
++Results go to `bench-results/`: `results.jsonl` (one line per run, appended), `storage.jsonl`,
++`agreement.csv`, `summary.csv`, `report.md` and plots. Tool outputs of the last repeat are in
++`bench-work/<dataset>/out/<question>/<tool>/`.
++
++`config.local.toml` runs the same thing on a laptop with the tools in podman containers. Its
++timings are not comparable: a containerised tool runs outside the measured process tree.
++
++## Measurement notes
++
++- Every zarr-project case reads the data: `run --no-cache`; `batch` gets an empty cache folder.
++- Repeats are shuffled per round, so a slow period on the filesystem hits every tool. Repeat 0 is
++  reported separately as *cold*.
++- Memory is the peak of the summed PSS of all processes of a run, sampled every 0.2 s.
++- `read_gb` counts every read() including pipes between worker processes (large with `processes`);
++  `disk_read_gb` is what came from the storage layer (0 when the page cache already had it).
+diff -ruN a/bench/region_lookup.py b/bench/region_lookup.py
+--- a/bench/region_lookup.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/region_lookup.py	2026-12-14 13:58:20.453450436 +0100
+@@ -0,0 +1,25 @@
++"""Depth sums for many small regions straight from the store, the way the dashboard reads them:
++region_lookup STORE REGIONS.bed SAMPLES.txt OUT.tsv  (one line per region and sample)."""
++import sys
++
++import numpy as np
++import pandas as pd
++import pbzarr
++
++from zarr_project.data import load_dataset
++
++
++def main():
++    store, bed, samples, out = sys.argv[1:5]
++    names = open(samples).read().split()
++    depth = load_dataset(store).depth.sel(sample=names)
++    regions = pd.read_csv(bed, sep="\t", header=None, names=["contig", "start", "end"])
++    rows = []
++    for c, s, e in regions.itertuples(index=False):
++        sums = np.asarray(pbzarr.region(depth, f"{c}:{s}-{e}")).sum(axis=0, dtype=np.int64)
++        rows += [(c, s, e, n, int(v)) for n, v in zip(names, sums)]
++    pd.DataFrame(rows, columns=["contig", "start", "end", "sample", "sum"]).to_csv(out, sep="\t", index=False)
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/bench/report.py b/bench/report.py
+--- a/bench/report.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/report.py	2026-12-14 13:58:20.453403858 +0100
+@@ -0,0 +1,132 @@
++"""Summary tables and plots from results.jsonl, storage.jsonl and agreement.csv.
++
++    python -m bench.report --config bench/config.toml      ->  <results>/report.md, summary.csv, *.png
++"""
++import argparse
++import json
++
++import matplotlib
++
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt  # noqa: E402
++import pandas as pd  # noqa: E402
++
++from bench.cases import QUESTIONS, SAME_RUN  # noqa: E402
++from bench.common import Config  # noqa: E402
++
++TOOLS = ["zarr-project-threads", "zarr-project-processes", "zarr-project", "d4tools", "mosdepth", "samtools"]
++OURS = "zarr-project-threads"
++
++
++def load(path):
++    return pd.DataFrame([json.loads(x) for x in open(path)]) if path.exists() else pd.DataFrame()
++
++
++def summarise(runs: pd.DataFrame) -> pd.DataFrame:
++    ok = runs[runs.exit == 0]
++    warm = ok[~ok.cold] if (~ok.cold).any() else ok          # with one repeat there are only cold runs
++    g = warm.groupby(["dataset", "question", "tool"])
++    s = pd.DataFrame({
++        "runs": g.size(),
++        "wall_s": g.wall_s.median(),
++        "wall_q1": g.wall_s.quantile(0.25),
++        "wall_q3": g.wall_s.quantile(0.75),
++        "cpu_s": g.cpu_s.median(),
++        "mem_gb": g.peak_pss_gb.median(),
++        "read_gb": g.disk_read_gb.median() if "disk_read_gb" in warm else g.read_gb.median(),
++    }).reset_index()
++    cold = ok[ok.cold].groupby(["dataset", "question", "tool"]).wall_s.median().rename("cold_wall_s")
++    s = s.merge(cold, on=["dataset", "question", "tool"], how="left")
++    failed = runs[runs.exit != 0].groupby(["dataset", "question", "tool"]).size().rename("failed")
++    s = s.merge(failed, on=["dataset", "question", "tool"], how="left").fillna({"failed": 0})
++
++    # mosdepth answers several questions in one run: show that run under each of them
++    extra = []
++    for (question, tool), source in SAME_RUN.items():
++        rows = s[(s.question == source) & (s.tool == tool)].assign(question=question, note=f"same run as {source}")
++        extra.append(rows)
++    s = pd.concat([s, *extra], ignore_index=True)
++
++    ours = s[s.tool == OURS].set_index(["dataset", "question"]).wall_s
++    s["x_vs_ours"] = [w / ours.get((d, q), float("nan")) for d, q, w in zip(s.dataset, s.question, s.wall_s)]
++    s["question"] = pd.Categorical(s.question, QUESTIONS, ordered=True)
++    s["tool"] = pd.Categorical(s.tool, TOOLS, ordered=True)
++    return s.sort_values(["dataset", "question", "tool"])
++
++
++def markdown(s: pd.DataFrame, storage: pd.DataFrame, agree: pd.DataFrame, runs: pd.DataFrame) -> str:
++    out = ["# Benchmark results", ""]
++    if len(runs):
++        r = runs.iloc[-1]
++        out += [f"Host `{r.host}`, {r.cpu}, {r.cores} cores per tool, git `{r.git}`. Versions: "
++                + ", ".join(f"{k} {v}" for k, v in r.versions.items()) + ".", "",
++                "Times are medians of the warm repeats (the first repeat of each case is reported as *cold*). "
++                "`x vs ours` = the tool's time / zarr-project (threads): above 1 means we are faster.", ""]
++    for ds, t in s.groupby("dataset", sort=False):
++        out += [f"## {ds}", "", "| question | tool | runs | wall s (IQR) | cold s | CPU s | memory GB | read GB | x vs ours | note |",
++                "|---|---|---|---|---|---|---|---|---|---|"]
++        for r in t.itertuples():
++            note = r.note if isinstance(getattr(r, "note", None), str) else ""
++            if r.failed:
++                note = (note + f" {int(r.failed)} failed").strip()
++            out.append(f"| {r.question} | {r.tool} | {r.runs:.0f} | {r.wall_s:.1f} ({r.wall_q1:.1f}–{r.wall_q3:.1f}) | "
++                       f"{r.cold_wall_s:.1f} | {r.cpu_s:.0f} | {r.mem_gb:.2f} | {r.read_gb:.1f} | {r.x_vs_ours:.2f} | {note} |")
++        out.append("")
++        st = storage[storage.dataset == ds].drop_duplicates(["format"], keep="last")
++        if len(st):
++            out += ["| format | samples | GB on disk | files |", "|---|---|---|---|"]
++            out += [f"| {r.format} | {r.samples} | {r.disk_gb:.2f} | {r.files} |" for r in st.itertuples()]
++            out.append("")
++        ag = agree[agree.dataset == ds] if len(agree) else agree
++        if len(ag):
++            out += ["| question | tool vs ours | compared | max abs diff | beyond tolerance | missing | explanation |",
++                    "|---|---|---|---|---|---|---|"]
++            out += [f"| {r.question} | {r.tool} | {r.compared} | {r.max_abs_diff:.3g} | {r.beyond_tolerance} | "
++                    f"{r.only_ours + r.only_theirs} | {r.explained if isinstance(r.explained, str) else ''} |"
++                    for r in ag.itertuples()]
++            out.append("")
++    return "\n".join(out)
++
++
++def plots(s: pd.DataFrame, storage: pd.DataFrame, folder):
++    for ds, t in s.groupby("dataset", sort=False):
++        t = t[t.question.isin(["mean", "hist", "windows", "genes", "regions", "subset", "overview"])]
++        for metric, label, log in [("wall_s", "wall time (s, median)", True), ("mem_gb", "peak memory (GB)", False)]:
++            p = t.pivot_table(index="question", columns="tool", values=metric, observed=True)
++            ax = p.plot.bar(figsize=(10, 4.5), logy=log, rot=0, width=0.8)
++            ax.set_ylabel(label)
++            ax.set_title(f"{ds}: {label}")
++            ax.legend(fontsize=8)
++            plt.tight_layout()
++            plt.savefig(folder / f"{ds}_{metric}.png", dpi=130)
++            plt.close()
++        st = storage[storage.dataset == ds].drop_duplicates(["format"], keep="last")
++        if len(st):
++            ax = st.plot.bar(x="format", y="disk_gb", legend=False, rot=0, figsize=(4.5, 3.5))
++            ax.set_ylabel("GB on disk")
++            ax.set_title(f"{ds}: storage")
++            plt.tight_layout()
++            plt.savefig(folder / f"{ds}_storage.png", dpi=130)
++            plt.close()
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--config", required=True)
++    a = ap.parse_args(argv)
++    cfg = Config.load(a.config)
++    r = cfg.results
++    runs = load(r / "results.jsonl")
++    storage = load(r / "storage.jsonl")
++    agree = pd.read_csv(r / "agreement.csv") if (r / "agreement.csv").exists() else pd.DataFrame()
++    if runs.empty:
++        raise SystemExit(f"no runs in {r / 'results.jsonl'}")
++    s = summarise(runs)
++    s.to_csv(r / "summary.csv", index=False)
++    (r / "report.md").write_text(markdown(s, storage, agree, runs))
++    plots(s, storage, r)
++    print(f"wrote {r / 'report.md'}, {r / 'summary.csv'} and plots in {r}")
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/bench/run.py b/bench/run.py
+--- a/bench/run.py	1970-01-01 01:00:00.000000000 +0100
++++ b/bench/run.py	2026-12-14 13:58:20.453352986 +0100
+@@ -0,0 +1,154 @@
++"""Run the benchmark cases `repeat` times in a shuffled order and append one JSON line per run.
++
++    python -m bench.run --config bench/config.toml --dataset monkeyflower [--only mean windows] [--tools d4tools]
++
++Per run: wall time, CPU time (user + system of every process the case started), peak memory of
++all its processes together (PSS, so pages shared between worker processes count once) and bytes read.
++"""
++import argparse
++import json
++import os
++import platform
++import random
++import resource
++import shutil
++import socket
++import subprocess
++import sys
++import threading
++import time
++
++import psutil
++
++from bench.cases import QUESTIONS, SAME_RUN, Case, cases
++from bench.common import PKG, REPO, Config
++
++
++class TreeSampler(threading.Thread):
++    """Polls a process and its descendants; keeps the peak of their summed memory and their bytes read."""
++
++    def __init__(self, pid: int, every: float = 0.2):
++        super().__init__(daemon=True)
++        self.root, self.every = psutil.Process(pid), every
++        self.peak_pss = self.peak_rss = 0
++        self.read: dict[int, int] = {}       # all read() calls, pipes between worker processes included
++        self.disk: dict[int, int] = {}       # what came from the storage layer (0 when the page cache has it)
++        self.stop = threading.Event()
++
++    def run(self):
++        while not self.stop.is_set():
++            try:
++                procs = [self.root, *self.root.children(recursive=True)]
++            except psutil.NoSuchProcess:
++                break
++            pss = rss = 0
++            for p in procs:
++                try:
++                    with p.oneshot():
++                        m = p.memory_full_info()
++                        pss += m.pss
++                        rss += m.rss
++                        io = p.io_counters()
++                        self.read[p.pid], self.disk[p.pid] = io.read_chars, io.read_bytes
++                except (psutil.NoSuchProcess, psutil.AccessDenied):
++                    pass
++            self.peak_pss, self.peak_rss = max(self.peak_pss, pss), max(self.peak_rss, rss)
++            self.stop.wait(self.every)
++
++
++def measure(case: Case, cfg: Config, out, cmd_file) -> dict:
++    cmd_file.write_text("\n".join(case.cmds) + "\n")
++    env = {**os.environ, **case.env, "PYTHONPATH": f"{PKG}:{os.environ.get('PYTHONPATH', '')}"}
++    before = resource.getrusage(resource.RUSAGE_CHILDREN)
++    t0 = time.perf_counter()
++    p = subprocess.Popen([sys.executable, "-m", "bench.pexec", "--jobs", str(case.jobs), str(cmd_file)],
++                         cwd=REPO, env=env, stderr=subprocess.PIPE, text=True, start_new_session=True)
++    sampler = TreeSampler(p.pid)
++    sampler.start()
++    _, err = p.communicate()
++    wall = time.perf_counter() - t0
++    sampler.stop.set()
++    sampler.join()
++    after = resource.getrusage(resource.RUSAGE_CHILDREN)
++    if p.returncode:
++        print(err[-3000:], file=sys.stderr)
++    return {
++        "exit": p.returncode,
++        "wall_s": round(wall, 3),
++        "cpu_s": round((after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime), 3),
++        "peak_pss_gb": round(sampler.peak_pss / 1e9, 3),
++        "peak_rss_gb": round(sampler.peak_rss / 1e9, 3),
++        "read_gb": round(sum(sampler.read.values()) / 1e9, 3),
++        "disk_read_gb": round(sum(sampler.disk.values()) / 1e9, 3),
++    }
++
++
++def versions(cfg: Config) -> dict:
++    out = {}
++    for name, args in [("d4tools", "--version"), ("mosdepth", "--version"), ("samtools", "--version")]:
++        try:
++            r = subprocess.run(f"{cfg.tool(name)} {args}", shell=True, capture_output=True, text=True, timeout=120)
++            out[name] = (r.stdout or r.stderr).strip().splitlines()[0] if (r.stdout or r.stderr).strip() else "?"
++        except Exception as e:  # a missing tool is reported, its cases then fail visibly
++            out[name] = f"unavailable: {e}"
++    import pbzarr
++    out["pbzarr"] = pbzarr.__version__ if hasattr(pbzarr, "__version__") else "?"
++    return out
++
++
++def machine() -> dict:
++    cpu = next((line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo") if line.startswith("model name")), platform.processor())
++    git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
++    return {"host": socket.gethostname(), "cpu": cpu, "cpus_visible": os.cpu_count(), "git": git,
++            "slurm_job": os.environ.get("SLURM_JOB_ID", "")}
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--config", required=True)
++    ap.add_argument("--dataset", required=True)
++    ap.add_argument("--only", nargs="+", choices=QUESTIONS, help="only these questions")
++    ap.add_argument("--tools", nargs="+", help="only these tools (e.g. d4tools zarr-project-threads)")
++    ap.add_argument("--repeat", type=int, help="overrides the config")
++    ap.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
++    a = ap.parse_args(argv)
++
++    cfg = Config.load(a.config)
++    d = cfg.dataset(a.dataset)
++    if not (cfg.work / d.name / "windows.bed").exists():
++        raise SystemExit(f"run `python -m bench.prep --config {a.config} --dataset {d.name}` first")
++
++    todo = [c for c in cases(cfg, d)
++            if (not a.only or c.question in a.only) and (not a.tools or c.tool in a.tools)
++            and (c.question, c.tool) not in SAME_RUN]
++    if a.dry_run:
++        for c in todo:
++            print(f"# {c.name}  ({len(c.cmds)} commands, {c.jobs} at a time, env {c.env})\n{c.cmds[0]}")
++        return
++
++    repeat = a.repeat or int(cfg.raw["repeat"])
++    cfg.results.mkdir(parents=True, exist_ok=True)
++    common = {"dataset": d.name, "samples_total": len(d.samples), "cores": cfg.cores, **machine(), "versions": versions(cfg)}
++    print(json.dumps(common, indent=1))
++    rng = random.Random(cfg.raw["seed"])
++
++    with open(cfg.results / "results.jsonl", "a") as log:
++        for r in range(repeat):
++            order = todo[:]
++            rng.shuffle(order)   # interleaved, so a slow period on the filesystem hits every tool
++            for i, c in enumerate(order, 1):
++                out = c.out(cfg, d)
++                shutil.rmtree(out, ignore_errors=True)
++                out.mkdir(parents=True)
++                m = measure(c, cfg, out, cfg.work / d.name / "out" / f"{c.question}.{c.tool}.cmds")
++                rec = {"question": c.question, "tool": c.tool, "repeat": r, "cold": r == 0, "samples": len(c.samples),
++                       "jobs": c.jobs, "time": time.strftime("%FT%T"), **m, **common}
++                log.write(json.dumps(rec) + "\n")
++                log.flush()
++                flag = "" if m["exit"] == 0 else "  FAILED"
++                print(f"[{r + 1}/{repeat} {i:>2}/{len(order)}] {c.name:<36} {m['wall_s']:9.1f}s  cpu {m['cpu_s']:9.1f}s  "
++                      f"mem {m['peak_pss_gb']:6.2f} GB  read {m['read_gb']:7.1f} GB{flag}", flush=True)
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/.gitignore b/.gitignore
+--- a/.gitignore	2026-12-14 13:58:09.819951929 +0100
++++ b/.gitignore	2026-12-14 13:58:09.821105040 +0100
+@@ -12,4 +12,10 @@
+ # Other
+ .idea/
+ .cache/
+-.ruff_cache/
+\ No newline at end of file
++.ruff_cache/
++
++# Benchmark outputs
++bench-work/
++bench-results/
++bench-local/
++logs/

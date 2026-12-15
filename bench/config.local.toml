@@ -1,0 +1,35 @@
+work = "bench-local/work"
+results = "bench-local/results"
+
+cores = 4
+repeat = 2
+seed = 23 # For pseudo-random generators used throughout the bench
+
+[tools]
+zarr_project = ".venv/bin/zarr-project"
+python = ".venv/bin/python"
+d4tools = "podman run --rm -i --security-opt label=disable -v {repo}:{repo} -v {work}:{work} -w {repo} quay.io/biocontainers/d4tools:0.3.11.post0--hedeb820_0 d4tools"
+mosdepth = "podman run --rm -i --security-opt label=disable -v {repo}:{repo} -v {work}:{work} -w {repo} quay.io/biocontainers/mosdepth:0.3.14--h87be163_2 mosdepth"
+samtools = "podman run --rm -i --security-opt label=disable -v {repo}:{repo} -v {work}:{work} -w {repo} quay.io/biocontainers/samtools:1.25--h9dcdb79_0 samtools"
+
+
+[filters]
+mosdepth = "-Q 10 -x"
+samtools_depth = "-Q 10 -J"
+samtools_bedcov = "-Q 10"
+samtools_coverage = "-q 10"
+
+[questions]
+window = 200_000
+regions = 50
+region_length = 10_000
+subset_samples = 2
+subset_contig = "LG9"
+
+[datasets.monkeyflower]
+store = "monkeyflower_full"
+d4 = "data/bench-sample/monkeyflower/d4/{sample}.per-base.d4"
+bam = "data/bench-sample/monkeyflower/bam/{sample}/*.sort.md.bam"
+annotation = "MAUR_annotation_functional_submission.gff"
+samples = ["ARI-159_83", "GRA-T101", "PUN-R-JMC"]   # only these have BAMs here
+
